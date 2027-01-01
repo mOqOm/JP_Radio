@@ -26,6 +26,18 @@ Japanese radio relay server for Volumio4
 + 2026/08/17 Reverted the performer/station display order in the Time-Free timetable (the 8/16 change actually made it harder to read; the station name is now always shown)
 + 2026/08/17 Stopped opening a dedicated management modal when selecting a favourited program; it now uses the exact same display and playback flow (following the browseMode2 setting) as the regular Time-Free timetable
 + 2026/08/17 Programs with no listed performer now show a blank (single space) instead of a visually cramped empty field
++ 2027/01/01 Programs currently on air can now be played from the beginning (catch-up playback) from the program info modal and the Time-Free timetable; previously playback switched to live
++ 2027/01/01 Fixed no stations being shown until the plugin was restarted when the station list could not be fetched at startup. The plugin now retries automatically, and a failure in some areas no longer hides stations in the others
++ 2027/01/01 Fixed live playback stopping silently when a reconnection failed. The plugin now retries at increasing intervals and ends playback after 10 consecutive failures
++ 2027/01/01 Fixed unused ffmpeg processes sometimes being left running after switching stations quickly
++ 2027/01/01 Fixed seeking back by only a few minutes during live playback sometimes not switching to catch-up playback
++ 2027/01/01 Added the broadcast date to titles in the favourite programs (Time-Free) list
++ 2027/01/01 Security: the plugin's internal server no longer accepts connections from other devices on the network, and its playlist proxy only relays URLs the plugin itself obtained
++ 2027/01/01 Fixed program extensions, replacements and time changes not being reflected on the playback screen and elsewhere after a timetable update
++ 2027/01/01 Fixed "Time-Free (Today)" and other timetables showing the next broadcast day instead of the current one between midnight and 5 a.m.
++ 2027/01/01 Fixed empty titles when playing a Time-Free program from the queue or favourites after a restart or some time after it aired
++ 2027/01/01 Fixed a Time-Free program that had been played to the end restarting near its end when selected again, and the resume position being wrong at speeds other than 1.0x
++ 2027/01/01 Fixed a possible crash of Volumio itself when the queue was cleared right after playback started
 ### version 4.1.0(2026/07/25)
 + 2026/07/25 Grouped the Time-Free timetable by date, with prev-week/prev-day/next-day/next-week navigation and on-air status icons (★on air/⬜︎not yet aired/▷playable)
 + 2026/07/25 Added a "Time-Free (Today)" shortcut
