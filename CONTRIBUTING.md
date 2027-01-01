@@ -26,6 +26,8 @@ Run `npm run lint` from a Linux, macOS or WSL shell.
 
 ## コードの決まり / Code conventions
 
+仕様と、変更時に守ることは [docs/SPEC.md](docs/SPEC.md) にまとめています。 / See [docs/SPEC.md](docs/SPEC.md) (Japanese) for specifications and constraints.
+
 - `var` は使わず、再代入しない変数は `const` にします。 / Use `const`, or `let` when reassigning. Never use `var`.
 - 変数名は役割が分かるものにします(`task1` のような連番は避ける)。 / Use descriptive names, not numbered ones such as `task1`.
 - 画面やログの文言は `i18n/` の日本語と英語の両方に追加します。 / Add UI and log messages to both the Japanese and English files in `i18n/`.
