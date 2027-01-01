@@ -1,0 +1,52 @@
+name: 不具合の報告 / Bug report
+description: 動作がおかしい、再生できないなど / Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        radikoのメールアドレス、パスワード、認証トークンは書かないでください。
+        Do not include your radiko email address, password or authentication tokens.
+  - type: input
+    id: plugin-version
+    attributes:
+      label: プラグインのバージョン / Plugin version
+      placeholder: 4.1.1
+    validations:
+      required: true
+  - type: input
+    id: volumio-version
+    attributes:
+      label: Volumioのバージョンと機種 / Volumio version and device
+      placeholder: 4.119, Raspberry Pi 4
+    validations:
+      required: true
+  - type: dropdown
+    id: account
+    attributes:
+      label: radikoの会員種別 / radiko account type
+      options:
+        - 未ログイン / Not logged in
+        - 無料会員 / Free
+        - プレミアム(エリアフリー) / Premium (area-free)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順 / Steps to reproduce
+      description: 局名、番組、ライブかタイムフリーかも書いてください。 / Include the station, the program, and whether it was live or time-free.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 期待した動作と実際の動作 / Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: ログ / Logs
+      description: 可能なら `[JP_Radio]` を含む行を貼ってください。 / If possible, paste the lines containing `[JP_Radio]`.
+      render: text

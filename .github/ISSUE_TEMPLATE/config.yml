@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 脆弱性の報告 / Report a vulnerability
+    url: https://github.com/mOqOm/JP_Radio/security/advisories/new
+    about: 脆弱性は公開のIssueに書かず、こちらから非公開で報告してください。 / Please report vulnerabilities privately here.
+  - name: Wiki
+    url: https://github.com/mOqOm/JP_Radio/wiki
+    about: インストール手順・開発者向け情報 / Installation and developer information
