@@ -111,7 +111,7 @@ describe('ProgramService (30日表示期間で週次APIの範囲外の日付を�
     // 同一@idでも放送開始日時が異なるためidが別々になり、どちらも破棄されずに登録される
     expect(result).toHaveLength(2);
     expect(result.map((p) => p.id).sort()).toEqual(['TBS9999202606010100', 'TBS9999202606010200']);
-    expect(errorSpy).not.toHaveBeenCalledWith('PRG_E004', expect.anything());
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 
   it('findProgramsInRange: サーバーへ問い合わせずDBキャッシュのみから指定日付範囲の番組を返す', async () => {

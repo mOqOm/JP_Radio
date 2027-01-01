@@ -1,4 +1,4 @@
-import express, { Application, Request, Response } from 'express';
+import type { Server } from 'http';
 import cron from 'node-cron';
 import ProgramService from '@/services/program-service';
 import RadikoService from '@/services/radiko-service';
@@ -17,6 +17,7 @@ import {
   getRadioDelay, getCurrentHourMinute, getCurrentRadioTime, getCurrentRadioDate, formatTimeString,
   getTimeSpan, fromRadioTime, addSecondsToTimeString, parseRadioTime, addDaysToDateOnly,
 } from '@/utils/radio-time';
+import HttpRouter, { sendBody } from '@/utils/http-router';
 import { resolveAreaIds, resolveAreaFilter } from '@/logic/area-resolver';
 import { NATIONWIDE_AREA_ID } from '@/consts/area-name';
 import { messageCatalog } from '@/utils/message-catalog';
@@ -41,8 +42,8 @@ const RESUME_END_MARGIN_SEC = 30;
  * `/radiko/play/:stationID`へのリクエストごとに{@link StreamSession}でffmpegストリームを開始する。
  */
 export default class RadioController {
-  private readonly app: Application;
-  private server: ReturnType<Application['listen']> | null = null;
+  private readonly app: HttpRouter;
+  private server: Server | null = null;
   private readonly programUpdateTask: ReturnType<typeof cron.schedule>;
   private readonly liveStateUpdateTask: ReturnType<typeof cron.schedule>;
   private readonly port: number;
@@ -102,7 +103,7 @@ export default class RadioController {
    * @param albumartType アルバムアート取得方式。
    */
   constructor(port = 0, logger: LoggerEx, loginAccount: LoginAccount | null = null, commandRouter: any, serviceName: string, liveBrowseMode = 'type1', timeFreeBrowseMode = 'type1', radikoAreaIds: string[] = [], tempo = 1, programPeriodFrom = 7, programPeriodTo = 7, timeFormat = 'yyyy/MM/dd HH:mm-HH:mm', albumartType = 'type3') {
-    this.app = express();
+    this.app = new HttpRouter((error) => this.logger.error('RCT_E010', error));
     this.port = port;
     this.logger = logger;
     this.loginAccount = loginAccount;
@@ -178,31 +179,24 @@ export default class RadioController {
   }
 
   /**
-   * Express上に局一覧取得・プレイリストプロキシ・再生ストリーム配信の各ルートを登録する。
+   * 内部サーバーに局一覧取得・プレイリストプロキシ・再生ストリーム配信の各ルートを登録する。
    */
   #setupRoutes(): void {
     this.logger.info('RCT_I001');
 
-    this.app.get('/radiko/all/stations', async (_req: Request, res: Response) => {
-      try {
-        const data = await this.programService?.allData();
-        // 自動で JSON に変換
-        res.json(data);
-      } catch (error: any) {
-        res.status(500).json({ error: 'Failed to retrieve station data' });
-      }
+    this.app.get('/radiko/all/stations', (_req, res) => {
+      sendBody(res, 200, JSON.stringify(this.programService?.allData() ?? []), 'application/json; charset=utf-8');
     });
-
 
     // ffmpegのHLSデマルチプレクサはプレイリストのreload時に-headersを引き継がないため、
     // プレイリスト取得はここを経由させ、Radiko(Model)側で毎回正しいヘッダーを付けて中継する
-    this.app.get('/radiko/medialist-proxy', async (req: Request, res: Response): Promise<void> => {
+    this.app.get('/radiko/medialist-proxy', async (req, res) => {
       if (this.radikoService === null) {
-        res.status(500).send('JP_Radio::Radiko instance not initialized');
+        sendBody(res, 500, 'JP_Radio::Radiko instance not initialized');
         return;
       }
-      const upstreamUrl = String(req.query['url'] || '');
-      const token = String(req.query['token'] || '');
+      const upstreamUrl = req.query.get('url') ?? '';
+      const token = req.query.get('token') ?? '';
       const startedAt = Date.now();
       try {
         const { contentType, body } = await this.radikoService.fetchMedialist(upstreamUrl, token);
@@ -213,18 +207,17 @@ export default class RadioController {
         if (elapsed < minDurationMs) {
           await new Promise(resolve => setTimeout(resolve, minDurationMs - elapsed));
         }
-        res.set('Content-Type', contentType);
-        res.send(body);
+        sendBody(res, 200, body, contentType);
       } catch (error: any) {
         this.logger.error('RCT_E001', error?.message || error);
-        res.status(502).send('proxy error');
+        sendBody(res, 502, 'proxy error');
       }
     });
 
-    this.app.get('/radiko/play/:stationID', async (req: Request, res: Response): Promise<void> => {
+    this.app.get('/radiko/play/:stationID', (req, res) => {
       // FM802対策
-      this.currentStationId = String(req.params['stationID']);
-      this.logger.info('RCT_I002', req.originalUrl);
+      this.currentStationId = req.params['stationID'];
+      this.logger.info('RCT_I002', req.url);
 
       if (this.radikoService === null || this.radikoService.stations?.has(this.currentStationId) === false) {
         let msg: string;
@@ -235,14 +228,14 @@ export default class RadioController {
           msg = `JP_Radio::${this.currentStationId} not in available stations`;
           this.logger.error('RCT_E003', this.currentStationId);
         }
-        res.status(500).send(msg);
+        sendBody(res, 500, msg);
         return;
       }
 
-      const ft = req.query['ft'];
-      const to = req.query['to'];
+      const ft = req.query.get('ft');
+      const to = req.query.get('to');
       let timeFreeQuery: TimeFreeQuery | undefined;
-      if (typeof ft === 'string' && typeof to === 'string') {
+      if (ft !== null && to !== null) {
         timeFreeQuery = { ft, to };
       } else {
         timeFreeQuery = undefined;
@@ -251,8 +244,8 @@ export default class RadioController {
       let resumeSeek: string | undefined;
       let resumePositionSec = 0;
       if (timeFreeQuery !== undefined) {
-        const seekParam = req.query['seek'];
-        if (typeof seekParam === 'string' && seekParam !== '') {
+        const seekParam = req.query.get('seek');
+        if (seekParam !== null && seekParam !== '') {
           // 明示的なシーク指定(index.tsのseek()から)。#resolveResumeによる自動再開より優先する。
           resumePositionSec = Number(seekParam);
           resumeSeek = addSecondsToTimeString(fromRadioTime(timeFreeQuery.ft), resumePositionSec);
@@ -310,8 +303,8 @@ export default class RadioController {
       session.start(res);
     });
 
-    this.app.get('/radiko/', (_req: Request, res: Response) => {
-      res.send("Hello, world. You're at the radiko_app index.");
+    this.app.get('/radiko/', (_req, res) => {
+      sendBody(res, 200, "Hello, world. You're at the radiko_app index.");
     });
   }
 
@@ -956,11 +949,9 @@ export default class RadioController {
       this.server.close();
       this.server = null;
 
-      // 進行中の#init()が停止を検知できるよう、DBのクローズを待つ前に参照を破棄する
-      const programService = this.programService;
+      // 進行中の#init()は、参照が破棄されたことで停止を検知する
       this.programService = null;
       this.radikoService = null;
-      await programService?.dbClose();
 
       this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('STOPPED'));
     }
@@ -1133,7 +1124,7 @@ export default class RadioController {
 
       const updateStartTime = new Date();
       const failedAreaIds = await programService.updatePrograms(areaIds, stationsMap, whenBoot);
-      await programService.clearOldProgram();
+      programService.clearOldProgram();
       if (this.programService !== programService) {
         return;
       }

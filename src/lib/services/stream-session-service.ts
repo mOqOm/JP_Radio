@@ -1,7 +1,8 @@
-import type { Response } from 'express';
+import type { ServerResponse } from 'http';
 import type { ChildProcess } from 'child_process';
 import RadikoService from './radiko-service';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
+import { sendBody } from '@/utils/http-router';
 import type { LoggerEx } from '@/utils/logger';
 
 /** ffmpeg終了後の再接続までの待ち時間(ミリ秒)。連続失敗のたびに倍にする。 */
@@ -55,7 +56,7 @@ export default class StreamSession {
    * レスポンスの切断監視を仕込み、最初のffmpegプロセスを起動する。
    * @param res ストリームをパイプする先のレスポンス。
    */
-  start(res: Response): void {
+  start(res: ServerResponse): void {
     res.on('close', () => this.#handleClose());
     res.on('error', (error: any) => {
       this.logger.error('SES_E001', error.message);
@@ -115,13 +116,13 @@ export default class StreamSession {
    * @param res ストリームをパイプする先のレスポンス。
    * @param message 初回失敗時にクライアントへ返すメッセージ。
    */
-  #handleStartFailure(res: Response, message: string): void {
+  #handleStartFailure(res: ServerResponse, message: string): void {
     if (this.stopped === true) {
       return;
     }
     if (this.firstAttempt === true) {
       if (res.headersSent === false) {
-        res.status(500).send(message);
+        sendBody(res, 500, message);
       } else {
         res.end();
       }
@@ -135,7 +136,7 @@ export default class StreamSession {
    * 連続失敗回数に応じた間隔を空けてライブの再接続を予約する。上限回数に達していれば再生終了とする。
    * @param res ストリームをパイプする先のレスポンス。
    */
-  #scheduleReconnect(res: Response): void {
+  #scheduleReconnect(res: ServerResponse): void {
     if (this.failureCount >= MAX_RECONNECT_FAILURES) {
       this.logger.error('SES_E004', `reconnect failed ${this.failureCount} times in a row`);
       this.#stop();
@@ -152,10 +153,10 @@ export default class StreamSession {
 
   /**
    * ffmpegを起動してstdoutをレスポンスへパイプする。切断されていない状態でffmpegが終了した場合、
-   * 同じ{@link Response}へ`{ end: false }`でパイプし続けることでクライアントに途切れを見せずに再接続する。
+   * 同じ{@link ServerResponse}へ`{ end: false }`でパイプし続けることでクライアントに途切れを見せずに再接続する。
    * @param res ストリームをパイプする先のレスポンス。
    */
-  async #spawnFfmpeg(res: Response): Promise<void> {
+  async #spawnFfmpeg(res: ServerResponse): Promise<void> {
     try {
       const ffmpeg = await this.radikoService.play(this.station, this.timeFreeQuery, this.tempo, this.resumeSeek);
 

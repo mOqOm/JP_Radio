@@ -1,5 +1,4 @@
 import { httpClient } from '@/utils/http-client';
-import Datastore from 'nedb-promises';
 import { XMLParser } from 'fast-xml-parser';
 import { format as utilFormat } from 'util';
 import pLimit from 'p-limit';
@@ -14,24 +13,14 @@ import { toArray } from '@/utils/xml';
 import { isStationRelevantForArea, isDuplicateAreaFreeStation } from '@/logic/station-filter';
 import type { LoggerEx } from '@/utils/logger';
 
-const EMPTY_PROGRAM: RadikoProgramData = {
-  station: '',
-  id: '',
-  ft: '',
-  tt: '',
-  title: '',
-  pfm: '',
-  img: '',
-  info: '',
-};
-
 /**
- * 番組表データを管理するModel層。取得したXMLをパースし、nedbのインメモリDBに保存・検索する。
+ * 番組表データを管理するModel層。取得したXMLをパースし、メモリ上に保存・検索する。
  * 現在放送中の番組を高速に引けるよう、直近の検索結果を`cachedProgram`にキャッシュする。
  */
 export default class ProgramService {
   private readonly logger: LoggerEx;
-  private readonly db = Datastore.create({ inMemoryOnly: true });
+  /** 局ID → 番組ID → 番組。 */
+  private readonly programs = new Map<string, Map<string, RadikoProgramData>>();
   private readonly xmlParser = new XMLParser({
     attributeNamePrefix: '@',
     ignoreAttributes: false,
@@ -40,14 +29,13 @@ export default class ProgramService {
 
   private lastStation = '';
   private lastTime = '';
-  private cachedProgram: RadikoProgramData = { ...EMPTY_PROGRAM };
+  private cachedProgram: RadikoProgramData | undefined;
 
   /**
    * @param logger ログ出力先。
    */
   constructor(logger: LoggerEx) {
     this.logger = logger;
-    this.initDBIndexes();
   }
 
   /**
@@ -58,33 +46,17 @@ export default class ProgramService {
     const currentTime = toMinutePrecision(getCurrentRadioTime());
 
     if (station !== this.lastStation || currentTime !== this.lastTime) {
-      try {
-        // TODO: TBS,YFM,MBS,NORTHWAVE,etcでヒットしない問題
-        //       (常にってわけじゃなく時々なのが非常に厄介)
-        const result: RadikoProgramData | null = await this.db.findOne({
-          station,
-          ft: { $lt: currentTime + '01' },
-          tt: { $gt: currentTime + '01' },
-        });
-
-        if (result !== null) {
-          this.cachedProgram = result;
-        } else {
-          this.logger.warn('PRG_W001', station, currentTime);
-          this.cachedProgram = { ...EMPTY_PROGRAM };
-        }
-
-        this.lastStation = station;
-        this.lastTime = currentTime;
-      } catch (error: any) {
-        this.logger.error('PRG_E002', station, error);
+      // TODO: TBS,YFM,MBS,NORTHWAVE,etcでヒットしない問題
+      //       (常にってわけじゃなく時々なのが非常に厄介)
+      const time = currentTime + '01';
+      this.cachedProgram = this.#find(station, (program) => program.ft < time && program.tt > time)[0];
+      if (this.cachedProgram === undefined) {
+        this.logger.warn('PRG_W001', station, currentTime);
       }
+      this.lastStation = station;
+      this.lastTime = currentTime;
     }
-
-    if (this.cachedProgram.id !== '') {
-      return this.cachedProgram;
-    }
-    return undefined;
+    return this.cachedProgram;
   }
 
   /**
@@ -94,28 +66,29 @@ export default class ProgramService {
    * @param ft 放送開始時刻(ラジオ時間、`'yyyyMMddHHmmss'`)。
    */
   async findProgram(station: string, ft: string): Promise<RadikoProgramData | undefined> {
-    try {
-      const result: RadikoProgramData | null = await this.db.findOne({ station, ft });
-      if (result !== null) {
-        return result;
-      }
-      return undefined;
-    } catch (error: any) {
-      this.logger.error('PRG_E003', station, ft, error);
-      return undefined;
+    return this.#find(station, (program) => program.ft === ft)[0];
+  }
+
+  /** 指定局の番組のうち、条件に合うものを返す。 */
+  #find(station: string, predicate: (program: RadikoProgramData) => boolean): RadikoProgramData[] {
+    return Array.from(this.programs.get(station)?.values() ?? []).filter(predicate);
+  }
+
+  /** 条件に合う番組をDBから削除する。 */
+  #remove(station: string, predicate: (program: RadikoProgramData) => boolean): void {
+    for (const program of this.#find(station, predicate)) {
+      this.programs.get(station)?.delete(program.id);
     }
   }
 
   /**
    * 番組データを1件DBへ保存する。同じ`id`の番組があれば、変更(放送時間の延長やタイトルの差し替え)を反映する。
-   * @param prog 保存する番組データ。
+   * @param program 保存する番組データ。
    */
-  async putProgram(prog: RadikoProgramData): Promise<void> {
-    try {
-      await this.db.update({ id: prog.id }, prog, { upsert: true });
-    } catch (error: any) {
-      this.logger.error('PRG_E004', error);
-    }
+  putProgram(program: RadikoProgramData): void {
+    const stationPrograms = this.programs.get(program.station) ?? new Map<string, RadikoProgramData>();
+    stationPrograms.set(program.id, program);
+    this.programs.set(program.station, stationPrograms);
   }
 
   /**
@@ -125,18 +98,12 @@ export default class ProgramService {
    * @param date 対象のラジオ日付(`'yyyyMMdd'`)。
    * @param programs その日の全番組。
    */
-  private async replaceDailyPrograms(station: string, date: string, programs: RadikoProgramData[]): Promise<void> {
+  private replaceDailyPrograms(station: string, date: string, programs: RadikoProgramData[]): void {
+    const from = date + '000000';
+    const to = addDaysToDateOnly(date, 1) + '000000';
+    this.#remove(station, (program) => program.ft >= from && program.ft < to);
     for (const program of programs) {
-      await this.putProgram(program);
-    }
-    try {
-      await this.db.remove({
-        station,
-        ft: { $gte: date + '000000', $lt: addDaysToDateOnly(date, 1) + '000000' },
-        id: { $nin: programs.map((program) => program.id) },
-      }, { multi: true });
-    } catch (error: any) {
-      this.logger.error('PRG_E005', error);
+      this.putProgram(program);
     }
     // 直前の検索結果のキャッシュにも変更を反映させる
     this.lastTime = '';
@@ -145,13 +112,11 @@ export default class ProgramService {
   /**
    * 終了時刻が現在時刻より前の古い番組データをDBから削除する。
    */
-  async clearOldProgram(): Promise<void> {
-    try {
-      // TODO: TBS,MBS消しすぎてない??
-      const currentTime = toMinutePrecision(getCurrentRadioTime());
-      await this.db.remove({ tt: { $lt: currentTime } }, { multi: true });
-    } catch (error: any) {
-      this.logger.error('PRG_E005', error);
+  clearOldProgram(): void {
+    // TODO: TBS,MBS消しすぎてない??
+    const currentTime = toMinutePrecision(getCurrentRadioTime());
+    for (const station of this.programs.keys()) {
+      this.#remove(station, (program) => program.tt < currentTime);
     }
   }
 
@@ -161,7 +126,7 @@ export default class ProgramService {
    * @param progsElement パース済みの`<progs>`要素(1日分、または複数日分の配列)。
    * @returns 変換した全番組。
    */
-  private async parseAndStorePrograms(stationId: string, progsElement: any): Promise<RadikoProgramData[]> {
+  private parseAndStorePrograms(stationId: string, progsElement: any): RadikoProgramData[] {
     const allPrograms: RadikoProgramData[] = [];
     for (const block of toArray(progsElement)) {
       const progs = toArray(block?.prog);
@@ -184,7 +149,7 @@ export default class ProgramService {
           info: prog['info'] ?? '',
         };
       });
-      await this.replaceDailyPrograms(stationId, radioDate, programs);
+      this.replaceDailyPrograms(stationId, radioDate, programs);
       allPrograms.push(...programs);
     }
     return allPrograms;
@@ -246,7 +211,7 @@ export default class ProgramService {
               doneAreaFree.add(stationId);
             }
 
-            await this.parseAndStorePrograms(stationId, stationData.progs);
+            this.parseAndStorePrograms(stationId, stationData.progs);
           }
         } catch (error: any) {
           this.logger.error('PRG_E006', areaId, error);
@@ -261,24 +226,16 @@ export default class ProgramService {
 
   /**
    * 指定局・指定日付範囲(`'yyyyMMdd'`、両端含む)に該当する番組をDBから検索する。サーバーへは問い合わせない。
-   * タイムフリー番組表の表示時、まずDBキャッシュを優先して参照することで、閲覧のたびに毎回サーバーへ
-   * 問い合わせていた従来の挙動(表示が遅い原因)を避けるために使う。DBにない日付は`getStationProgramsForDates`
-   * で個別に補う。
+   * タイムフリー番組表の表示時、まずDBを優先して参照することで、閲覧のたびに毎回サーバーへ
+   * 問い合わせるのを避けるために使う。DBにない日付は`getStationProgramsForDates`で個別に補う。
    * @param station 局ID。
    * @param fromDateOnly 範囲開始日(`'yyyyMMdd'`)。
    * @param toDateOnly 範囲終了日(`'yyyyMMdd'`、この日を含む)。
    */
   async findProgramsInRange(station: string, fromDateOnly: string, toDateOnly: string): Promise<RadikoProgramData[]> {
-    try {
-      const exclusiveEnd = addDaysToDateOnly(toDateOnly, 1);
-      return await this.db.find({
-        station,
-        ft: { $gte: fromDateOnly + '000000', $lt: exclusiveEnd + '000000' },
-      });
-    } catch (error: any) {
-      this.logger.error('PRG_E007', station, fromDateOnly, toDateOnly, error);
-      return [];
-    }
+    const from = fromDateOnly + '000000';
+    const to = addDaysToDateOnly(toDateOnly, 1) + '000000';
+    return this.#find(station, (program) => program.ft >= from && program.ft < to);
   }
 
   /**
@@ -296,7 +253,7 @@ export default class ProgramService {
       const stations = toArray(xmlData?.radiko?.stations?.station);
 
       for (const stationData of stations) {
-        programs.push(...await this.parseAndStorePrograms(stationId, stationData.progs));
+        programs.push(...this.parseAndStorePrograms(stationId, stationData.progs));
       }
     } catch (error: any) {
       this.logger.error('PRG_E008', stationId, date, error);
@@ -318,28 +275,9 @@ export default class ProgramService {
   }
 
   /**
-   * DBファイルをコンパクションして終了する(プラグイン停止時に呼ばれる)。
-   */
-  async dbClose(): Promise<void> {
-    this.logger.info('PRG_I002');
-    await this.db.persistence.compactDatafile();
-  }
-
-  /**
    * DB内の全番組データを返す(デバッグ/確認用エンドポイント`/radiko/all/stations`向け)。
    */
-  async allData(): Promise<any[]> {
-    return await this.db.find({});
+  allData(): RadikoProgramData[] {
+    return Array.from(this.programs.values(), (stationPrograms) => Array.from(stationPrograms.values())).flat();
   }
-
-  /**
-   * 検索頻度の高いフィールド(id/station/ft/tt)にインデックスを張る。idはユニーク制約。
-   */
-  private initDBIndexes(): void {
-    this.db.ensureIndex({ fieldName: 'id', unique: true });
-    this.db.ensureIndex({ fieldName: 'station' });
-    this.db.ensureIndex({ fieldName: 'ft' });
-    this.db.ensureIndex({ fieldName: 'tt' });
-  }
-
 }

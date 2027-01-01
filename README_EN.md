@@ -47,7 +47,9 @@ Japanese radio relay server for Volumio4
 + 2027/01/01 Fixed previously added favourites that could not be played or removed after changing the service port (updated automatically at startup)
 + 2027/01/01 Fixed the seek bar position and length being wrong when playing Time-Free at speeds other than 1.0x
 + 2027/01/01 Fixed scheduled timetable updates running at the wrong time when the device time zone is not Japan time
-+ 2027/01/01 Fixed timetable dates, the startup message and other text remaining in Japanese when the UI language is English
++ 2027/01/01 Fixed timetable dates, the startup message and other text remaining in Japanese when the UI language is English+ 2027/01/01 Reduced the installed size by bundling all dependencies into a single file, so node_modules is no longer needed (at least 7.3 MB in over 1,300 files -> about 0.4 MB in 17 files). Loading time and memory usage are also reduced
++ 2027/01/01 Settings are now much less likely to be corrupted if power is lost while they are being saved
+
 ### version 4.1.0(2026/07/25)
 + 2026/07/25 Grouped the Time-Free timetable by date, with prev-week/prev-day/next-day/next-week navigation and on-air status icons (★on air/⬜︎not yet aired/▷playable)
 + 2026/07/25 Added a "Time-Free (Today)" shortcut

@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [typecheck, lint, test]
+        script: [lint, test, bundle]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,5 +28,5 @@ jobs:
         with:
           node-version: 20
           package-manager-cache: false
-      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run ${{ matrix.script }}

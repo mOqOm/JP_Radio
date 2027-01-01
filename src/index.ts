@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import libQ from 'kew';
-import VConf from 'v-conf';
 import RadioController from '@/controllers/radio-controller';
 import { BrowseResult } from '@/models/browse-result-model';
 import { buildProgInfoModal } from '@/views/prog-info-view';
 import { createLoginAccount } from '@/logic/login-account';
 import { messageCatalog } from '@/utils/message-catalog';
+import PluginConfig from '@/utils/plugin-config';
 import { I18N_DIR, UI_CONFIG_PATH, ASSETS_IMAGES_DIR } from '@/utils/plugin-paths';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
 import type { ProgInfoData } from '@/models/prog-info-model';
@@ -36,7 +36,7 @@ class ControllerJpRadio {
   private commandRouter: any;
   private logger: LoggerEx;
   private configManager: any;
-  private config: InstanceType<typeof VConf> | null = null;
+  private config: PluginConfig | null = null;
   private readonly serviceName = 'jp_radio';
   private appRadio: RadioController | null = null;
   private mpdPlugin: any;
@@ -431,8 +431,7 @@ class ControllerJpRadio {
       });
 
       const configFile = this.commandRouter.pluginManager.getConfigurationFile(this.context, 'config.json');
-      this.config = new VConf();
-      this.config.loadFile(configFile);
+      this.config = new PluginConfig(configFile, (error) => this.logger.error('IDX_E016', error));
       defer.resolve();
     } catch (error: any) {
       defer.reject(error);

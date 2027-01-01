@@ -3,8 +3,6 @@ import { spawn } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import express from 'express';
-import type { Response } from 'express';
 import StreamSession from '@/services/stream-session-service';
 import type RadikoService from '@/services/radiko-service';
 import type { LoggerEx } from '@/utils/logger';
@@ -27,7 +25,7 @@ class FakeFfmpeg extends EventEmitter {
   }
 }
 
-/** express.Responseのうち、StreamSessionが使う部分だけを持つ代役。 */
+/** http.ServerResponseのうち、StreamSessionが使う部分だけを持つ代役。 */
 class FakeResponse extends Writable {
   headersSent = false;
   statusCode = 200;
@@ -39,13 +37,8 @@ class FakeResponse extends Writable {
     callback();
   }
 
-  status(code: number): this {
+  writeHead(code: number): this {
     this.statusCode = code;
-    return this;
-  }
-
-  send(body: string): this {
-    this.end(body);
     return this;
   }
 }
@@ -62,7 +55,7 @@ describe('StreamSession', () => {
     { play } as unknown as RadikoService, 'TBS', logger as unknown as LoggerEx, onStarted, onStopped, timeFreeQuery,
   );
   const start = async (timeFreeQuery?: TimeFreeQuery): Promise<void> => {
-    createSession(timeFreeQuery).start(res as unknown as Response);
+    createSession(timeFreeQuery).start(res as unknown as http.ServerResponse);
     await flush();
   };
   const flush = (): Promise<void> => jest.advanceTimersByTimeAsync(0);
@@ -278,7 +271,7 @@ describe('StreamSession', () => {
     expect(res.writableEnded).toBe(false);
   });
 
-  // レスポンスが本当に終わることを確かめるため、ここだけは実際のexpressで検証する
+  // レスポンスが本当に終わることを確かめるため、ここだけは実際のHTTPサーバーで検証する
   it.each([
     ['ライブでnull', undefined, () => play.mockResolvedValue(null), 'Stream start error'],
     ['ライブで例外', undefined, () => play.mockRejectedValue(new Error('network')), 'Internal server error'],
@@ -286,13 +279,11 @@ describe('StreamSession', () => {
   ])('初回失敗(%s)は再試行せず500を返してレスポンスを終了する', async (_name, timeFreeQuery, mockFailure, expectedBody) => {
     jest.useRealTimers();
     mockFailure();
-    const app = express();
     let closed: Promise<void> = Promise.resolve();
-    app.get('/', (_req, response) => {
+    const server = http.createServer((_req, response) => {
       closed = new Promise((resolve) => { response.on('close', resolve); });
       createSession(timeFreeQuery).start(response);
-    });
-    const server = app.listen(0, '127.0.0.1');
+    }).listen(0, '127.0.0.1');
     try {
       await new Promise((resolve) => server.once('listening', resolve));
       const port = (server.address() as AddressInfo).port;
