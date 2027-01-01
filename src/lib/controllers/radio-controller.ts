@@ -1,4 +1,4 @@
-import type { Server } from 'http';
+import type { Server, ServerResponse } from 'http';
 import cron from 'node-cron';
 import pLimit from 'p-limit';
 import ProgramService from '@/services/program-service';
@@ -45,11 +45,15 @@ const FIRST_STATE_PUSH_DELAY_MSEC = 3000;
 export default class RadioController {
   private readonly app: HttpRouter;
   private server: Server | null = null;
+  /** ポート変更前のサーバー。受信中のffmpegが使い終えるまで残す(キーはポート番号)。 */
+  private readonly drainingServers = new Map<number, Server>();
+  /** 再生中(ffmpegからMPDへ中継中)のレスポンス。 */
+  private readonly activeStreams = new Set<ServerResponse>();
   private readonly programUpdateTask: ReturnType<typeof cron.schedule>;
-  private readonly liveStateUpdateTask: ReturnType<typeof cron.schedule>;
-  private readonly port: number;
+  private liveStateUpdateTask: ReturnType<typeof cron.schedule>;
+  private port: number;
   private readonly logger: LoggerEx;
-  private readonly loginAccount: LoginAccount | null;
+  private loginAccount: LoginAccount | null;
   private readonly commandRouter: any;
   private programService: ProgramService | null = null;
   private radikoService: RadikoService | null = null;
@@ -63,6 +67,11 @@ export default class RadioController {
    */
   private liveProgram: { station: string; startedAtMsec: number; durationMsec: number } | null = null;
   private initRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** ライブの曲情報を定期更新しているかどうか。 */
+  private liveTracking = false;
+  /** アカウントの切り替えの通し番号。途中で別のアカウントに変更された場合に、古い切り替えを打ち切るために使う。 */
+  private accountSwitchId = 0;
+  private accountRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private programRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly serviceName: string;
@@ -127,12 +136,151 @@ export default class RadioController {
     }, {
       scheduled: false
     });
-    // 再生画面更新（60s間隔;getCurrentRadioTimeに対して1sずらし）
-    this.liveStateUpdateTask = cron.schedule(`${(getRadioDelay() + 1) % 60} * * * * *`, this.#pushSongState.bind(this), {
-      scheduled: false
-    });
+    this.liveStateUpdateTask = this.#createLiveStateUpdateTask();
 
     this.#setupRoutes();
+  }
+
+  /** 再生画面を更新するタスクを作る（60s間隔;getCurrentRadioTimeに対して1sずらし）。 */
+  #createLiveStateUpdateTask(): ReturnType<typeof cron.schedule> {
+    return cron.schedule(`${(getRadioDelay() + 1) % 60} * * * * *`, this.#pushSongState.bind(this), {
+      scheduled: false
+    });
+  }
+
+  /**
+   * ネットワーク遅延の変更を、再生画面の更新タイミングに再起動無しで反映する。
+   */
+  updateNetworkDelay(): void {
+    this.liveStateUpdateTask.stop();
+    this.liveStateUpdateTask = this.#createLiveStateUpdateTask();
+    if (this.liveTracking === true) {
+      this.liveStateUpdateTask.start();
+    }
+  }
+
+  /** 内部サーバーが待ち受けているかどうか。ポートの競合で起動に失敗した場合はfalse。 */
+  get isListening(): boolean {
+    return this.server?.listening === true;
+  }
+
+  /**
+   * サービスポートを再起動無しで変更する。新しいポートで待ち受けできてから切り替えるため、失敗しても今のポートで動き続ける。
+   * 再生中のffmpegは元のポートからプレイリストを取得し続けるので、元のポートは再生が終わってから閉じる。
+   * @param port 新しいポート番号。使用中で待ち受けできない場合や、待つ間に停止された場合は例外になる。
+   */
+  async changePort(port: number): Promise<void> {
+    const oldServer = this.server;
+    const oldPort = this.port;
+    if (oldServer === null || port === oldPort) {
+      return;
+    }
+    let newServer = this.drainingServers.get(port);
+    if (newServer === undefined) {
+      newServer = await this.#listen(port);
+      if (this.server !== oldServer) {
+        newServer.close();
+        throw new Error('Stopped or changed while waiting');
+      }
+    }
+    this.drainingServers.delete(port);
+    this.server = newServer;
+    this.port = port;
+    this.browseView.updatePort(port);
+    this.radikoService?.updatePort(port);
+    this.logger.info('RCT_I010', port);
+
+    this.drainingServers.set(oldPort, oldServer);
+    this.#closeDrainedServers();
+  }
+
+  /** 再生中のものが無ければ、ポート変更前のサーバーを閉じる。 */
+  #closeDrainedServers(): void {
+    if (this.activeStreams.size === 0) {
+      this.drainingServers.forEach((server) => server.close());
+      this.drainingServers.clear();
+    }
+  }
+
+  async #listen(port: number): Promise<Server> {
+    let server!: Server;
+    await new Promise<void>((resolve, reject) => {
+      server = this.app.listen(port, '127.0.0.1', resolve);
+      server.on('error', reject);
+    });
+    return server;
+  }
+
+  /**
+   * ラジコのアカウントを再起動無しで変更し、結果を通知する。新しいアカウントで局一覧を取得できるまでは、
+   * 今のアカウントと局一覧のまま動き続ける。通信に失敗した場合は、間隔を延ばしながら再試行する。
+   * @param loginAccount 新しいアカウント。nullなら未ログインにする。
+   */
+  async updateLoginAccount(loginAccount: LoginAccount | null): Promise<void> {
+    this.#cancelAccountSwitch();
+    await this.#switchAccount(loginAccount, this.accountSwitchId, 0);
+  }
+
+  async #switchAccount(loginAccount: LoginAccount | null, switchId: number, retryCount: number): Promise<void> {
+    const radikoService = new RadikoService(this.logger, this.port);
+    let failed = false;
+    try {
+      await radikoService.init(loginAccount);
+      failed = radikoService.needsLoginRetry(loginAccount);
+    } catch (error: any) {
+      this.logger.error('RCT_E012', error);
+      failed = true;
+    }
+    if (switchId !== this.accountSwitchId) {
+      return;
+    }
+    const notify = (type: string, messageId: string): void =>
+      this.commandRouter.pushToastMessage(type, messageCatalog.get('APP_TITLE'), messageCatalog.get(messageId));
+    if (failed === true) {
+      if (retryCount === 0) {
+        notify('error', 'ACCOUNT_RETRYING');
+      }
+      this.accountRetryTimer = setTimeout(() => {
+        this.accountRetryTimer = null;
+        void this.#switchAccount(loginAccount, switchId, retryCount + 1);
+      }, Math.min(INIT_RETRY_BASE_MSEC * 2 ** retryCount, INIT_RETRY_MAX_MSEC));
+      return;
+    }
+
+    this.#clearInitRetry();
+    this.loginAccount = loginAccount;
+    radikoService.updatePort(this.port);
+    this.radikoService = radikoService;
+    if (loginAccount === null) {
+      notify('success', 'ACCOUNT_CLEARED');
+    } else if (radikoService.isLoggedIn === true) {
+      notify('success', 'ACCOUNT_LOGGED_IN');
+    } else {
+      notify('error', 'ACCOUNT_REJECTED');
+    }
+    void this.#updatePrograms();
+  }
+
+  #cancelAccountSwitch(): void {
+    this.accountSwitchId++;
+    if (this.accountRetryTimer !== null) {
+      clearTimeout(this.accountRetryTimer);
+      this.accountRetryTimer = null;
+    }
+  }
+
+  #clearInitRetry(): void {
+    if (this.initRetryTimer !== null) {
+      clearTimeout(this.initRetryTimer);
+      this.initRetryTimer = null;
+    }
+  }
+
+  /**
+   * 局ロゴを取得し直す(キャッシュを削除した後に使う)。完了は待たない。
+   */
+  refreshStationLogos(): void {
+    void this.radikoService?.cacheStationLogos();
   }
 
   /**
@@ -277,7 +425,7 @@ export default class RadioController {
               this.#pushSongState().catch((error: any) => this.logger.error('RCT_E007', error));
             }, FIRST_STATE_PUSH_DELAY_MSEC);
             this.#stopTimeFreeProgressTracking();
-            this.liveStateUpdateTask.start();
+            this.#startLiveTracking();
           } else {
             const query = timeFreeQuery;
             this.timeFreeTempo = tempo;
@@ -295,7 +443,7 @@ export default class RadioController {
           }
           clearTimeout(firstPushTimer);
           if (timeFreeQuery === undefined) {
-            this.liveStateUpdateTask.stop();
+            this.stopLiveTracking();
           } else {
             this.#stopTimeFreeProgressTracking();
           }
@@ -304,6 +452,11 @@ export default class RadioController {
         tempo,
         resumeSeek,
       );
+      this.activeStreams.add(res);
+      res.on('close', () => {
+        this.activeStreams.delete(res);
+        this.#closeDrainedServers();
+      });
       session.start(res);
     });
 
@@ -382,7 +535,13 @@ export default class RadioController {
    * 新セッションのduration/曲情報を上書きしてしまうことがあるため、切替と同時に即座に停止する。
    */
   stopLiveTracking(): void {
+    this.liveTracking = false;
     this.liveStateUpdateTask.stop();
+  }
+
+  #startLiveTracking(): void {
+    this.liveTracking = true;
+    this.liveStateUpdateTask.start();
   }
 
   /**
@@ -1002,14 +1161,14 @@ export default class RadioController {
   async stop(): Promise<void> {
     if (this.server !== null) {
       this.programUpdateTask.stop();
-      this.liveStateUpdateTask.stop();
+      this.stopLiveTracking();
       this.#stopTimeFreeProgressTracking();
-      if (this.initRetryTimer !== null) {
-        clearTimeout(this.initRetryTimer);
-        this.initRetryTimer = null;
-      }
+      this.#clearInitRetry();
+      this.#cancelAccountSwitch();
       this.#clearProgramRetry();
       this.server.close();
+      this.drainingServers.forEach((server) => server.close());
+      this.drainingServers.clear();
       this.server = null;
 
       // 進行中の#init()は、参照が破棄されたことで停止を検知する

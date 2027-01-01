@@ -64,7 +64,14 @@ export default class BrowseView {
    * @param port 再生用URIに使う内部サーバーのポート番号。
    * @param settings 設定画面の値。
    */
-  constructor(private readonly serviceName: string, private readonly port: number, private settings: BrowseViewSettings) { }
+  constructor(private readonly serviceName: string, private port: number, private settings: BrowseViewSettings) { }
+
+  /**
+   * 内部サーバーのポート変更を、以降に組み立てるURIへ反映する。
+   */
+  updatePort(port: number): void {
+    this.port = port;
+  }
 
   /**
    * 設定画面の変更を再起動無しで反映する。

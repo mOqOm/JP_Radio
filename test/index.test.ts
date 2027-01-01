@@ -137,6 +137,68 @@ describe('ControllerJpRadio.saveNetworkSetting', () => {
   });
 });
 
+describe('設定の再起動無しの反映', () => {
+  function create(appRadio: unknown) {
+    const commandRouter = {
+      pushToastMessage: jest.fn(), volumioPushQueue: jest.fn(), getI18nString: (key: string) => key,
+      playListManager: { getRadioFavouritesContent: async () => [], saveJSONFile: jest.fn(), favouritesPlaylistFolder: '/' },
+      stateMachine: { playQueue: { saveQueue: jest.fn(), arrayQueue: [
+        { service: 'jp_radio', uri: 'http://localhost:9000/radiko/play/TBS' },
+        { service: 'webradio', uri: 'http://localhost:9000/radiko/play/TBS' },
+      ] } },
+    };
+    const controller = new ControllerJpRadio({ coreCommand: commandRouter, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } });
+    const set = jest.fn();
+    const values: Record<string, unknown> = { servicePort: 9000, networkDelay: 20, radikoUser: 'a', radikoPass: 'b' };
+    (controller as any).config = { get: (key: string) => values[key], set };
+    (controller as any).appRadio = appRadio;
+    return { controller, commandRouter, set };
+  }
+
+  afterEach(() => setRadioDelay(20));
+
+  it('ポートと遅延を同時に変更すると両方反映し、キューのURIも書き換える', async () => {
+    const appRadio = {
+      isListening: true, changePort: jest.fn(async () => undefined), updateNetworkDelay: jest.fn(),
+      toPlayUri: (uri: string) => uri.replace('9000', '9001'),
+    };
+    const { controller, commandRouter, set } = create(appRadio);
+    await controller.saveNetworkSetting({ servicePort: '9001', networkDelay: '5' });
+    expect(appRadio.changePort).toHaveBeenCalledWith(9001);
+    expect(appRadio.updateNetworkDelay).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls).toEqual([['servicePort', 9001], ['networkDelay', 5]]);
+    expect(commandRouter.stateMachine.playQueue.arrayQueue.map((item) => item.uri)).toEqual([
+      'http://localhost:9001/radiko/play/TBS', 'http://localhost:9000/radiko/play/TBS',
+    ]);
+  });
+
+  it('新しいポートが使えなければ、何も保存せずに通知する', async () => {
+    const { controller, commandRouter, set } = create({ isListening: true, changePort: jest.fn().mockRejectedValue(new Error('EADDRINUSE')) });
+    await controller.saveNetworkSetting({ servicePort: '9001', networkDelay: '5' });
+    expect(set).not.toHaveBeenCalled();
+    expect(commandRouter.pushToastMessage).toHaveBeenCalledWith('error', expect.any(String), expect.stringContaining('9001'));
+  });
+
+  it('ポートの競合で起動できていなければ、起動し直す', async () => {
+    const changePort = jest.fn();
+    const { controller, set } = create({ isListening: false, changePort });
+    const restart = jest.spyOn(controller, 'restartPlugin').mockResolvedValue(undefined);
+    await controller.saveNetworkSetting({ servicePort: '9001', networkDelay: '20' });
+    expect(set).toHaveBeenCalledWith('servicePort', 9001);
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(changePort).not.toHaveBeenCalled();
+  });
+
+  it('アカウントは変更された時だけ切り替え、空欄なら未ログインにする', async () => {
+    const updateLoginAccount = jest.fn(async () => undefined);
+    const { controller } = create({ isListening: true, updateLoginAccount });
+    await controller.saveRadikoAccount({ radikoUser: 'a', radikoPass: 'b' });
+    expect(updateLoginAccount).not.toHaveBeenCalled();
+    await controller.saveRadikoAccount({ radikoUser: '', radikoPass: '' });
+    expect(updateLoginAccount).toHaveBeenCalledWith(null);
+  });
+});
+
 describe('ControllerJpRadio.migrateFavourites', () => {
   async function migrate(favourites: unknown) {
     const saveJSONFile = jest.fn();

@@ -26,7 +26,7 @@ const NETWORK_DELAY_RANGE = { min: 0, max: 300 };
 /**
  * Volumio4のmusic_serviceプラグインとして登録されるコントローラ。
  * Volumioのコア(CoreCommandRouter/CorePlayQueue)から各ライフサイクルメソッドを呼び出され、
- * 実際のRadikoストリーミング処理は{@link RadioController}(Express製の内部HTTPサーバ)に委譲する。
+ * 実際のRadikoストリーミング処理は{@link RadioController}(内部HTTPサーバ)に委譲する。
  *
  * Volumioは一部のメソッドの戻り値に対して`.fail()`(kewのAPI)を呼び出すため、
  * それらのメソッドはネイティブPromiseではなくkew(`libQ`)ベースで実装する必要がある。
@@ -54,7 +54,7 @@ class ControllerJpRadio {
   }
 
   /**
-   * UI設定画面の「再起動」操作から呼ばれる。onStop→onStartの順に再実行してプラグインを再起動する。
+   * onStop→onStartの順に実行してプラグインを起動し直す。ポートの競合で起動に失敗した後、ポートを変更した時に使う。
    */
   async restartPlugin(): Promise<void> {
     this.logger.info('IDX_I027');
@@ -68,36 +68,6 @@ class ControllerJpRadio {
         messageCatalog.get('RESTART_FAILED_MESSAGE'),
       );
     }
-  }
-
-  /**
-   * 設定変更後にプラグインの再起動が必要な旨をVolumio UIのモーダルで通知する。
-   */
-  private showRestartModal(): void {
-    const message = {
-      title: messageCatalog.get('RESTART_MODAL_TITLE'),
-      message: messageCatalog.get('RESTART_MODAL_MESSAGE'),
-      size: 'lg',
-      buttons: [
-        {
-          name: this.commandRouter.getI18nString('COMMON.RESTART'),
-          class: 'btn btn-info',
-          emit: 'callMethod',
-          payload: {
-            endpoint: `music_service/${this.serviceName}`,
-            method: 'restartPlugin',
-            data: {}
-          }
-        },
-        {
-          name: this.commandRouter.getI18nString('COMMON.CANCEL'),
-          class: 'btn btn-info',
-          emit: 'closeModals',
-          payload: ''
-        }
-      ]
-    };
-    this.commandRouter.broadcastMessage('openModal', message);
   }
 
   /**
@@ -215,10 +185,8 @@ class ControllerJpRadio {
   }
 
   /**
-   * UI設定画面で入力されたサービスポート番号・ネットワーク遅延補正値を保存する。
-   * サービスポートの変更は内部サーバーの再バインドが必要なため再起動を促すが、ネットワーク遅延補正値は
-   * {@link setRadioDelay}で即座に反映できるため、それだけの変更なら再起動は不要。
-   * どちらかが空欄や範囲外なら、何も保存せずにトースト通知する。
+   * UI設定画面で入力されたサービスポート番号・ネットワーク遅延補正値を保存し、再起動無しで反映する。
+   * どちらかが空欄や範囲外の場合と、新しいポートが使用中の場合は、何も保存せずにトースト通知する。
    * @param data 保存ボタンから渡される入力値。
    */
   async saveNetworkSetting(data: { servicePort: string; networkDelay: string }): Promise<void> {
@@ -235,26 +203,64 @@ class ControllerJpRadio {
       ));
       return;
     }
-    let portChanged = false;
-    let delayChanged = false;
-    if (this.config.get('servicePort') !== newPort) {
-      this.config.set('servicePort', newPort);
-      portChanged = true;
+    const portChanged = this.config.get('servicePort') !== newPort;
+    const delayChanged = this.config.get('networkDelay') !== newDelay;
+    if (portChanged === false && delayChanged === false) {
+      return;
     }
-    if (this.config.get('networkDelay') !== newDelay) {
-      this.config.set('networkDelay', newDelay);
-      delayChanged = true;
+    // ポートの競合で起動に失敗している場合は、切り替えではなく起動し直す
+    const needsStart = portChanged === true && this.appRadio !== null && this.appRadio.isListening === false;
+    if (portChanged === true && needsStart === false) {
+      try {
+        await this.appRadio?.changePort(newPort);
+      } catch (error: any) {
+        this.logger.error('IDX_E017', error);
+        this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_PORT_CHANGE_FAILED', newPort));
+        return;
+      }
     }
+
     if (portChanged === true) {
-      this.showRestartModal();
-    } else if (delayChanged === true) {
+      this.config.set('servicePort', newPort);
+    }
+    if (delayChanged === true) {
+      this.config.set('networkDelay', newDelay);
       setRadioDelay(newDelay);
-      this.pushSettingsSavedToast();
+      this.appRadio?.updateNetworkDelay();
+    }
+    if (needsStart === true) {
+      await this.restartPlugin();
+      return;
+    }
+    if (portChanged === true && this.appRadio !== null) {
+      this.updateQueueUris();
+      await this.migrateFavourites().catch((error: any) => this.logger.error('IDX_E015', error));
+    }
+    this.pushSettingsSavedToast();
+  }
+
+  /**
+   * 再生キューにあるこのプラグインの項目のURIを、現在のポートのものに書き換える。
+   */
+  private updateQueueUris(): void {
+    const { playQueue } = this.commandRouter.stateMachine;
+    let changed = false;
+    for (const item of playQueue.arrayQueue) {
+      const uri = item.service === this.serviceName ? this.appRadio?.toPlayUri(item.uri) ?? item.uri : item.uri;
+      if (uri !== item.uri) {
+        item.uri = uri;
+        changed = true;
+      }
+    }
+    if (changed === true) {
+      playQueue.saveQueue();
+      this.commandRouter.volumioPushQueue(playQueue.arrayQueue);
     }
   }
 
   /**
-   * UI設定画面で入力されたRadikoプレミアム会員のアカウント情報を保存し、変更があれば再起動を促す。
+   * UI設定画面で入力されたRadikoプレミアム会員のアカウント情報を保存し、変更があれば再起動無しでログインし直す。
+   * ログインには時間がかかるため完了を待たず、結果はトースト通知で知らせる。
    * @param data 保存ボタンから渡される入力値。
    */
   async saveRadikoAccount(data: { radikoUser: string; radikoPass: string }): Promise<void> {
@@ -262,14 +268,17 @@ class ControllerJpRadio {
     if (this.config === null) {
       return;
     }
-    const updated = (Object.keys(data) as Array<keyof typeof data>).some(
-      (key) => this.config!.get(key) !== data[key]
-    );
-    if (updated === true) {
-      this.config.set('radikoUser', data.radikoUser);
-      this.config.set('radikoPass', data.radikoPass);
-      this.showRestartModal();
+    if (this.config.get('radikoUser') === data.radikoUser && this.config.get('radikoPass') === data.radikoPass) {
+      return;
     }
+    this.config.set('radikoUser', data.radikoUser);
+    this.config.set('radikoPass', data.radikoPass);
+    if (this.appRadio === null || this.appRadio.isListening === false) {
+      this.pushSettingsSavedToast();
+      return;
+    }
+    this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('ACCOUNT_CHECKING'));
+    void this.appRadio.updateLoginAccount(createLoginAccount(data.radikoUser, data.radikoPass));
   }
 
   /**
@@ -334,8 +343,7 @@ class ControllerJpRadio {
 
   /**
    * UI設定画面の「局ロゴキャッシュのクリア」ボタンから呼ばれる。ローカルにキャッシュした局ロゴ画像
-   * (`assets/images/*_logo.png`)を削除する。既存の`StationInfo.logoUrl`は既にこのファイルを指した
-   * 状態でメモリ上に残るため、再取得させるためプラグインの再起動を促す。
+   * (`assets/images/*_logo.png`)を削除し、radikoから取得し直す。
    */
   async clearStationLogoCache(): Promise<void> {
     this.logger.info('IDX_I021');
@@ -344,7 +352,7 @@ class ControllerJpRadio {
       const logoFiles = files.filter((file: string) => file.endsWith('_logo.png'));
       await Promise.all(logoFiles.map((file: string) => fs.promises.unlink(path.join(ASSETS_IMAGES_DIR, file))));
       this.commandRouter.pushToastMessage('success', messageCatalog.get('APP_TITLE'), messageCatalog.get('STATION_LOGO_CLEAR'));
-      this.showRestartModal();
+      this.appRadio?.refreshStationLogos();
     } catch (error: any) {
       this.logger.error('IDX_E012', error);
       this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_GENERIC'));
@@ -852,10 +860,11 @@ class ControllerJpRadio {
 
     (async () => {
       const currentSong = await this.mpdPlugin.sendMpdCommand('currentsong', []);
-      const uri: string = currentSong.file;
-      if (typeof uri !== 'string' || uri.includes('/radiko/play/') === false) {
+      if (typeof currentSong.file !== 'string' || currentSong.file.includes('/radiko/play/') === false) {
         throw new Error('Not a JP Radio track');
       }
+      // 再生中にサービスポートが変更された場合も、現在のポートで再生し直す
+      const uri: string = this.appRadio?.toPlayUri(currentSong.file) ?? currentSong.file;
 
       const [liveUri, queryStr] = uri.split('?');
       if (queryStr === undefined || queryStr === '') {

@@ -114,6 +114,18 @@ export default class RadikoService {
     return loginAccount !== null && this.loginRejected === false && this.stationsFetchedWithLogin === false;
   }
 
+  /** ログインできているかどうか。 */
+  get isLoggedIn(): boolean {
+    return this.loginState !== null;
+  }
+
+  /**
+   * 内部サーバーのポート変更を、以降に起動するffmpegへ反映する。
+   */
+  updatePort(port: number): void {
+    this.port = port;
+  }
+
   /**
    * 自身のエリアID(例: `JP13`)と会員種別(`AreaFree`など)を`/`区切りで返す。
    */
@@ -309,9 +321,6 @@ export default class RadikoService {
     }
 
     // 3. regionData をもとに stations を構成
-    const logoCacheLimit = pLimit(5);
-    const logoCacheTasks: Promise<void>[] = [];
-
     for (const region of regionData) {
       for (const station of region.stations) {
         const id = station.id;
@@ -348,23 +357,39 @@ export default class RadikoService {
             logoUrl: station.banner,
           };
           stations.set(id, stationInfo);
-
-          const remoteLogoUrl = station.logo_url || station.banner;
-          logoCacheTasks.push(
-            logoCacheLimit(async () => {
-              stationInfo.logoUrl = await this.#cacheStationLogo(id, remoteLogoUrl);
-            })
-          );
         }
       }
     }
 
-    // ロゴのキャッシュは時間がかかるため、完了を待たずに(logoUrlは仮値のまま)局一覧を使えるようにする
     this.stations = stations;
     this.areaData = areaData;
     this.stationData = regionData;
 
-    await Promise.all(logoCacheTasks);
+    // 時間がかかるため、完了を待たずに(logoUrlは仮値のまま)局一覧を使えるようにする
+    void this.cacheStationLogos();
+  }
+
+  /**
+   * 全局のロゴをローカルにキャッシュする。取得し終えるまで、ロゴの代わりにバナーを表示する。
+   */
+  async cacheStationLogos(): Promise<void> {
+    const limit = pLimit(5);
+    const stations = this.stations;
+    // 複数の地域に含まれる局があるため、局IDで重複を除く
+    const sources = new Map(this.stationData.flatMap((region) => region.stations).map((station) => [station.id, station]));
+    await Promise.all(Array.from(stations, ([id, stationInfo]) => limit(async () => {
+      const source = sources.get(id);
+      if (source === undefined) {
+        return;
+      }
+      stationInfo.logoUrl = source.banner;
+      try {
+        stationInfo.logoUrl = await this.#cacheStationLogo(id, source.logo_url || source.banner);
+      } catch (error: any) {
+        // 完了を待たずに呼ばれるため、ここで捕捉しないとVolumioごと落ちる
+        this.logger.error('RDK_E010', id, error);
+      }
+    })));
   }
 
   /**
