@@ -162,8 +162,9 @@ export default class ProgramService {
    * @param areaIds 取得対象のエリアID一覧(例: `['JP13', 'JP14']`)。
    * @param stationsMap 局IDから{@link StationInfo}を引くためのマップ(所属エリア判定に使用)。
    * @param whenBoot trueの場合は起動時取得としてラジオ時間(`getCurrentRadioDate`)基準の日付を使う。
+   * @returns 取得に失敗したエリアIDの一覧(呼び出し側の再試行用)。
    */
-  async updatePrograms(areaIds: Array<string>, stationsMap: Map<string, StationInfo> , whenBoot: boolean): Promise<void> {
+  async updatePrograms(areaIds: Array<string>, stationsMap: Map<string, StationInfo> , whenBoot: boolean): Promise<string[]> {
     // boot時は配信遅延込みのラジオ日付で，cron時(05:00ちょうどを含む)は遅延を含めない放送日で取得
     let currentDate: string;
     let bootOrCron: string;
@@ -178,6 +179,7 @@ export default class ProgramService {
 
     const limit = pLimit(5);
     const doneAreaFree = new Set<string>();
+    const failedAreaIds: string[] = [];
 
     const tasks = areaIds.map((areaId) =>
       limit(async () => {
@@ -241,11 +243,13 @@ export default class ProgramService {
           }
         } catch (error: any) {
           this.logger.error('PRG_E006', areaId, error);
+          failedAreaIds.push(areaId);
         }
       })
     );
 
     await Promise.all(tasks);
+    return failedAreaIds;
   }
 
   /**

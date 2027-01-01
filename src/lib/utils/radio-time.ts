@@ -4,7 +4,7 @@
  */
 const JST_OFFSET_MSEC = 9 * 3600 * 1000;
 
-/** 日本語の曜日名(`Date#getUTCDay()`の0=日曜始まりに対応)。書式トークン`E`で使う。 */
+/** 日本語の曜日名(`Date#getUTCDay()`の0=日曜始まりに対応)。書式トークン`E`の既定値として使う。 */
 const WEEKDAY_JA = ['日', '月', '火', '水', '木', '金', '土'];
 
 function pad2(n: number): string {
@@ -44,11 +44,12 @@ function fieldsFromDate(d: Date): DateFields {
 
 /**
  * {@link DateFields}を書式文字列に従って整形する。対応トークンは`yyyy`/`MM`/`M`/`dd`/`d`/`HH`/`mm`/`ss`/`E`
- * (`E`は日本語の曜日1文字)のみ。UIConfig上の`timeFormat`選択肢および`'M月d日(E)'`表記をカバーする。
+ * (`E`は曜日名)のみ。UIConfig上の`timeFormat`選択肢および`'M月d日(E)'`表記をカバーする。
  * @param f 整形対象の日時要素。
  * @param pattern 書式文字列。
+ * @param weekdays 日曜始まりの曜日名。
  */
-function formatFields(f: DateFields, pattern: string): string {
+function formatFields(f: DateFields, pattern: string, weekdays: readonly string[] = WEEKDAY_JA): string {
   return pattern.replace(/yyyy|MM|dd|HH|mm|ss|M|d|E/g, (token) => {
     switch (token) {
       case 'yyyy': return String(f.year);
@@ -59,7 +60,7 @@ function formatFields(f: DateFields, pattern: string): string {
       case 'HH': return pad2(f.hour);
       case 'mm': return pad2(f.minute);
       case 'ss': return pad2(f.second);
-      case 'E': return WEEKDAY_JA[f.weekday];
+      case 'E': return weekdays[f.weekday];
       default: return token;
     }
   });
@@ -115,6 +116,13 @@ const RADIO_DAY_START_MSEC = 5 * 3600 * 1000;
  */
 export function getBroadcastDate(): string {
   return formatFields(fieldsFromDate(new Date(Date.now() - RADIO_DAY_START_MSEC + JST_OFFSET_MSEC)), 'yyyyMMdd');
+}
+
+/**
+ * 本体のタイムゾーンによらず、日本時間の現在時刻を`HHmm`形式で返す。
+ */
+export function getCurrentHourMinute(): string {
+  return formatFields(fieldsFromDate(new Date(Date.now() + JST_OFFSET_MSEC)), 'HHmm');
 }
 
 /**
@@ -342,9 +350,10 @@ export function formatRadioTimeRangeTimeOnly(ft: string, tt: string, pattern: st
  * `'yyyyMMdd'`形式の日付文字列を任意の書式(曜日を含む書式も可)に整形する。
  * @param dateOnly `'yyyyMMdd'`形式の日付文字列。
  * @param pattern 書式文字列(例: `'M月d日(E)'`)。対応トークンは{@link formatFields}参照。
+ * @param weekdays 日曜始まりの曜日名(省略時は日本語)。
  */
-export function formatDateOnly(dateOnly: string, pattern: string): string {
-  return formatFields(fieldsFromDate(parseYyyyMMdd(dateOnly)), pattern);
+export function formatDateOnly(dateOnly: string, pattern: string, weekdays?: readonly string[]): string {
+  return formatFields(fieldsFromDate(parseYyyyMMdd(dateOnly)), pattern, weekdays);
 }
 
 /**

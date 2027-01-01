@@ -42,6 +42,12 @@ Japanese radio relay server for Volumio4
 + 2027/01/01 Fixed adding/removing favourites and adding to the queue from the Browse screen sometimes not working when the program info modal setting is selected
 + 2027/01/01 Fixed the service port and network delay being saved as 0 when left blank. Out-of-range values are now rejected with a notification
 + 2027/01/01 Requests to radiko now time out after 15 seconds instead of waiting for a long time when there is no response
++ 2027/01/01 Failed timetable downloads are now retried automatically instead of waiting up to 6 hours for the next scheduled update
++ 2027/01/01 If only the login failed at startup because of a network error, the plugin now logs in again automatically without a restart
++ 2027/01/01 Fixed previously added favourites that could not be played or removed after changing the service port (updated automatically at startup)
++ 2027/01/01 Fixed the seek bar position and length being wrong when playing Time-Free at speeds other than 1.0x
++ 2027/01/01 Fixed scheduled timetable updates running at the wrong time when the device time zone is not Japan time
++ 2027/01/01 Fixed timetable dates, the startup message and other text remaining in Japanese when the UI language is English
 ### version 4.1.0(2026/07/25)
 + 2026/07/25 Grouped the Time-Free timetable by date, with prev-week/prev-day/next-day/next-week navigation and on-air status icons (★on air/⬜︎not yet aired/▷playable)
 + 2026/07/25 Added a "Time-Free (Today)" shortcut
@@ -51,7 +57,7 @@ Japanese radio relay server for Volumio4
 + 2026/07/25 Made the live streaming network delay compensation adjustable from the settings screen
 + 2026/07/25 Added seek support during Time-Free playback
 + 2026/07/25 Added "Go to Artist"/"Go to Album" navigation from the playback screen to the timetable
-+ 2026/07/25 Added a developer debug page (`/radiko/dev/`)
++ 2026/07/25 Added a developer debug page (`/radiko/dev/`) (since removed)
 + 2026/07/25 Ported Time-Free listening, Favourites, and live playback Seek display from version 3.1.0/3.0.2 (provided by [**@hirokun0413**](https://github.com/hirokun0413)) to the Volumio4 line
 + 2026/07/25 Added station name search support from Volumio's search screen
 + 2026/07/25 Added full metadata (including personality name) when adding tracks to Favourites/playlists

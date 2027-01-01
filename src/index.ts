@@ -517,6 +517,7 @@ class ControllerJpRadio {
     this.appRadio.start()
       .then(() => {
         this.addToBrowseSources();
+        this.migrateFavourites().catch((error: any) => this.logger.error('IDX_E015', error));
         defer.resolve();
         this.logger.info('IDX_I002');
       })
@@ -884,7 +885,7 @@ class ControllerJpRadio {
   async clearAddPlayTrack(track: any): Promise<any> {
     this.logger.info('IDX_I009', track.uri);
 
-    let uri: string = track.uri;
+    let uri: string = this.appRadio?.toPlayUri(track.uri) ?? track.uri;
     if (uri.includes('/radiko/play/') === true) {
       const [liveUri, queryStr] = uri.split('?');
       if (queryStr !== undefined && queryStr !== '') {
@@ -965,7 +966,8 @@ class ControllerJpRadio {
         throw new Error('Seek is not supported for live playback');
       }
 
-      const seekSec = Math.round(timepos / 1000);
+      // 1.0倍以外の速度では、再生位置(経過時間)と番組内の位置が異なるため換算する
+      const seekSec = this.appRadio?.toTimeFreePositionSec(timepos) ?? Math.round(timepos / 1000);
       const newUri = `${liveUri}?${queryStr.replace(/&?seek=\d+/, '')}&seek=${seekSec}`;
       await this.mpdPlugin.sendMpdCommand(`add "${newUri}"`, []);
       await this.mpdPlugin.sendMpdCommand('delete 0', []);
@@ -1178,6 +1180,36 @@ class ControllerJpRadio {
       return title;
     }
     return `${title} (${artist})`;
+  }
+
+  /**
+   * お気に入りに保存済みのURIを、現在のポートの再生用URIに書き換える。サービスポートの変更前に登録したものや、
+   * 以前のバージョンでBrowse画面用のURI(`radiko/proginfo/...`)のまま登録されたものは、再生も解除もできないため。
+   * タイトルや並び順、他のサービスのお気に入りは変更しない。書き換えるものが無ければ保存もしない。
+   */
+  private async migrateFavourites(): Promise<void> {
+    const playListManager = this.commandRouter.playListManager;
+    const favourites = await playListManager.getRadioFavouritesContent();
+    if (Array.isArray(favourites) === false) {
+      return;
+    }
+    let changedCount = 0;
+    const migrated = favourites.map((item: any) => {
+      // 他のWebラジオのURIは対象外(このプラグインの再生用URI・Browse画面用URIだけを変換する)
+      if (typeof item?.uri !== 'string' || /^(http:\/\/localhost:\d+\/radiko\/play\/|radiko\/)/.test(item.uri) === false) {
+        return item;
+      }
+      const uri = this.appRadio?.toPlayUri(item.uri) ?? item.uri;
+      if (uri === item.uri) {
+        return item;
+      }
+      changedCount++;
+      return { ...item, uri };
+    });
+    if (changedCount > 0) {
+      await playListManager.saveJSONFile(playListManager.favouritesPlaylistFolder, 'radio-favourites', migrated);
+      this.logger.info('IDX_I041', changedCount);
+    }
   }
 
   /**

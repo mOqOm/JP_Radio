@@ -333,3 +333,114 @@ describe('RadioController.getLiveSeekMsec (ライブ再生の現在位置)', () 
     expect(radio.getLiveSeekMsec()).toBe(5 * MINUTE);
   });
 });
+
+describe('RadioController (番組表・ログインの再試行と定期更新)', () => {
+  const programUrl = (areaId: string): RegExp => new RegExp(`/program/date/\\d{8}/${areaId}\\.xml$`);
+  const countProgram = (areaId: string): number => mockGet.mock.calls.filter(([url]) => programUrl(areaId).test(url)).length;
+
+  it('番組表の取得に失敗したエリアだけを、間隔を延ばしながら成功するまで再試行する', async () => {
+    let failing = true;
+    mockGet.mockImplementation(async (url: string) => {
+      if (programUrl('JP27').test(url) === true && failing === true) {
+        throw new Error('fetch failed');
+      }
+      return respond(url);
+    });
+    const { radio } = createRadio();
+    radio.updateRadikoAreaIds(['JP13', 'JP27']);
+    await radio.start();
+    await flush();
+    expect([countProgram('JP13'), countProgram('JP27')]).toEqual([1, 1]);
+
+    await advance(MINUTE);
+    expect([countProgram('JP13'), countProgram('JP27')]).toEqual([1, 2]);
+    await advance(MINUTE);
+    expect(countProgram('JP27')).toBe(2);
+    failing = false;
+    await advance(MINUTE);
+    expect(countProgram('JP27')).toBe(3);
+    await advance(60 * MINUTE);
+    expect([countProgram('JP13'), countProgram('JP27')]).toEqual([1, 3]);
+    await radio.stop();
+  });
+
+  it('停止後は番組表を再試行しない', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.includes('/program/date/') === true) {
+        throw new Error('fetch failed');
+      }
+      return respond(url);
+    });
+    const { radio } = createRadio();
+    await radio.start();
+    await flush();
+    await radio.stop();
+    mockGet.mockClear();
+    await advance(60 * MINUTE);
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('ログインだけ通信に失敗した場合は、後からログインし直して局一覧と番組表を取り直す', async () => {
+    let online = false;
+    mockGet.mockImplementation(async (url: string) => {
+      if (url !== CHECK_URL) {
+        return respond(url);
+      }
+      if (online === false) {
+        throw new Error('fetch failed');
+      }
+      return { body: { member_type: { type: 'AreaFree' } }, headers: {} };
+    });
+    mockPost.mockRejectedValue(new Error('fetch failed'));
+    const { radio } = createRadio({ mail: 'a@example.com', pass: 'pass' });
+    await radio.start();
+    await flush();
+    expect(radio.getAreaStations('JP27')).toEqual([]);
+
+    online = true;
+    await advance(5000);
+    expect(radio.getAreaStations('JP27')).toEqual(['MBSラジオ', 'ABCラジオ']);
+    expect(await radio.getMyAreaId()).toBe('JP13/AreaFree');
+    expect(countProgram('JP27')).toBe(1);
+    mockGet.mockClear();
+    await advance(10 * MINUTE);
+    expect(mockGet).not.toHaveBeenCalled();
+    await radio.stop();
+  });
+
+  it('アカウントを拒否された場合は、ログインし直さない', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url === CHECK_URL) {
+        throw new HttpError('Response code 400', 400);
+      }
+      return respond(url);
+    });
+    mockPost.mockResolvedValue({ body: '', headers: {} });
+    const { radio } = createRadio({ mail: 'a@example.com', pass: 'wrong' });
+    await radio.start();
+    await flush();
+    await advance(10 * MINUTE);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    await radio.stop();
+  });
+
+  it('定期更新は、本体のタイムゾーンによらず日本時間の5・11・17・23時だけ動く', async () => {
+    const { radio } = createRadio();
+    await radio.start();
+    await flush();
+    const tick = mockSchedule.mock.calls[0][1];
+    const updatedTimes: string[] = [];
+    for (let i = 0; i < 48; i++) {
+      const now = new Date(Date.UTC(2026, 6, 26, 0, i * 30));
+      jest.setSystemTime(now);
+      const before = countProgram('JP13');
+      tick();
+      await flush();
+      if (countProgram('JP13') > before) {
+        updatedTimes.push(new Date(now.getTime() + 9 * 60 * MINUTE).toISOString().slice(11, 16));
+      }
+    }
+    expect(updatedTimes.sort()).toEqual(['05:00', '11:00', '17:00', '23:00']);
+    await radio.stop();
+  });
+});

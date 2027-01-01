@@ -4,6 +4,7 @@ import RadioController from '@/controllers/radio-controller';
 import ProgramService from '@/services/program-service';
 import StreamSession from '@/services/stream-session-service';
 import { httpClient } from '@/utils/http-client';
+import { messageCatalog } from '@/utils/message-catalog';
 import { LoggerEx } from '@/utils/logger';
 import { setRadioDelay } from '@/utils/radio-time';
 
@@ -118,12 +119,18 @@ describe('RadioController (タイムフリー再生・番組表)', () => {
     let session = await play();
     session.onStarted();
     await playUntil(600);
+    // 60分番組を2倍速で再生すると30分で終わる
+    expect(stateMachine.currentSongDuration).toBe(1800);
+    expect(radio.toTimeFreePositionSec(600 * 1000)).toBe(1200);
     session.onStopped(false);
 
     session = await play();
     expect(session.resumeSeek).toBe('20260725132000');
     session.onStarted();
-    await playUntil(1200 + 300);
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(stateMachine.currentSeek).toBe(600 * 1000);
+    // 番組内の20分(再生位置10分)から始まり、さらに5分再生した
+    await playUntil(600 + 300);
     session.onStopped(false);
     expect((await play()).resumeSeek).toBe('20260725133000');
   });
@@ -157,7 +164,10 @@ describe('RadioController (タイムフリー再生・番組表)', () => {
     jest.setSystemTime(new Date('2026-07-26T01:00:20+09:00'));
     const result = await radio.stationTimetable('TBS', { isToday: true });
     expect(mockGet.mock.calls[0][0]).toContain('/20260725/TBS.xml');
-    expect(result.navigation.lists[1].title).toContain('7月25日');
+    expect(result.navigation.lists[1].title).toContain('7月25日(土)');
+    messageCatalog.setLanguage('en');
+    expect((await radio.stationTimetable('TBS', { isToday: true })).navigation.lists[1].title).toContain('Sat 7/25');
+    messageCatalog.setLanguage('ja');
     expect(result.navigation.lists[1].items).toHaveLength(2);
   });
 });

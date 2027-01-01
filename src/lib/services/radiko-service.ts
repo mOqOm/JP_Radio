@@ -52,6 +52,8 @@ export default class RadikoService {
   private loginState: LoginState | null = null;
   /** サーバーにログインを拒否された(アカウント誤り等)かどうか。trueなら{@link init}を呼び直してもログインを再試行しない。 */
   private loginRejected = false;
+  /** 現在の局一覧がログイン状態で取得したものかどうか。後からログインできた場合に取り直すために使う。 */
+  private stationsFetchedWithLogin = false;
 
   public stations: Map<string, StationInfo> = new Map();
   public stationData: RegionData[] = [];
@@ -92,13 +94,24 @@ export default class RadikoService {
       }
     }
 
-    // areaIdは局一覧の取得前に確定するため、局一覧だけ取得に失敗した後の呼び直しも対象に含める
-    if (forceGetStations === true || this.areaId === null || this.stationData.length === 0) {
+    // areaIdは局一覧の取得前に確定するため、局一覧だけ取得に失敗した後の呼び直しも対象に含める。
+    // 未ログインで取得した後にログインできた場合も、視聴できる局が変わるため取り直す
+    if (forceGetStations === true || this.areaId === null || this.stationData.length === 0 || this.stationsFetchedWithLogin !== (this.loginState !== null)) {
       const [token, areaId] = await this.getToken();
       this.token = token;
       this.areaId = areaId;
       await this.getStations();
+      this.stationsFetchedWithLogin = this.loginState !== null;
     }
+  }
+
+  /**
+   * 通信失敗でログイン(またはログイン後の局一覧の取得)が完了しておらず、{@link init}を呼び直す必要があるかどうか。
+   * アカウントを拒否された場合は、やり直しても結果が変わらないためfalseを返す。
+   * @param loginAccount ログインに使うアカウント情報。
+   */
+  needsLoginRetry(loginAccount: LoginAccount | null): boolean {
+    return loginAccount !== null && this.loginRejected === false && this.stationsFetchedWithLogin === false;
   }
 
   /**

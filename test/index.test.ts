@@ -133,3 +133,37 @@ describe('ControllerJpRadio.saveNetworkSetting', () => {
     expect((await save('9000', '0')).set.mock.calls).toEqual([['networkDelay', 0]]);
   });
 });
+
+describe('ControllerJpRadio.migrateFavourites', () => {
+  async function migrate(favourites: unknown) {
+    const saveJSONFile = jest.fn();
+    const controller = new ControllerJpRadio({
+      coreCommand: { playListManager: { getRadioFavouritesContent: async () => favourites, saveJSONFile, favouritesPlaylistFolder: '/data/favourites/' } },
+      logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    });
+    (controller as any).appRadio = new RadioController(9100, new LoggerEx({ info: jest.fn() } as unknown as Console), null, {}, 'jp_radio');
+    await (controller as any).migrateFavourites();
+    return saveJSONFile;
+  }
+  const other = { service: 'webradio', uri: 'http://example.com:9000/radiko/play/FMT', title: '他のラジオ' };
+  const current = { service: 'webradio', uri: 'http://localhost:9100/radiko/play/TBS', title: '局' };
+
+  it('古いポートとBrowse画面用のURIだけを書き換え、他の項目・並び順・タイトルは保つ', async () => {
+    const saveJSONFile = await migrate([
+      other,
+      { service: 'webradio', uri: 'http://localhost:9000/radiko/play/FMT?ft=1&to=2', title: '番組', albumart: 'a.png' },
+      current,
+      { service: 'webradio', uri: 'radiko/proginfo/QRR?ft=3&to=4', title: '番組2' },
+    ]);
+    expect(saveJSONFile.mock.calls).toEqual([['/data/favourites/', 'radio-favourites', [
+      other,
+      { service: 'webradio', uri: 'http://localhost:9100/radiko/play/FMT?ft=1&to=2', title: '番組', albumart: 'a.png' },
+      current,
+      { service: 'webradio', uri: 'http://localhost:9100/radiko/play/QRR?ft=3&to=4', title: '番組2' },
+    ]]]);
+  });
+
+  it.each([[[other, current]], [[]], [undefined]])('書き換えるものが無ければ保存しない', async (favourites) => {
+    expect(await migrate(favourites)).not.toHaveBeenCalled();
+  });
+});
