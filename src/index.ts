@@ -2,9 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import libQ from 'kew';
 import VConf from 'v-conf';
-import JpRadio from '@/controllers/radio-controller';
+import RadioController from '@/controllers/radio-controller';
 import { BrowseResult } from '@/models/browse-result-model';
-import { createLoginAccount } from '@/logic/auth';
+import { createLoginAccount } from '@/logic/login-account';
 import { messageCatalog } from '@/utils/message-catalog';
 import { I18N_DIR, UI_CONFIG_PATH, ASSETS_IMAGES_DIR } from '@/utils/plugin-paths';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
@@ -18,7 +18,7 @@ export = ControllerJpRadio;
 /**
  * Volumio4のmusic_serviceプラグインとして登録されるコントローラ。
  * Volumioのコア(CoreCommandRouter/CorePlayQueue)から各ライフサイクルメソッドを呼び出され、
- * 実際のRadikoストリーミング処理は{@link JpRadio}(Express製の内部HTTPサーバ)に委譲する。
+ * 実際のRadikoストリーミング処理は{@link RadioController}(Express製の内部HTTPサーバ)に委譲する。
  *
  * Volumioは一部のメソッドの戻り値に対して`.fail()`(kewのAPI)を呼び出すため、
  * それらのメソッドはネイティブPromiseではなくkew(`libQ`)ベースで実装する必要がある。
@@ -30,7 +30,7 @@ class ControllerJpRadio {
   private configManager: any;
   private config: InstanceType<typeof VConf> | null = null;
   private readonly serviceName = 'jp_radio';
-  private appRadio: JpRadio | null = null;
+  private appRadio: RadioController | null = null;
   private mpdPlugin: any;
 
   /**
@@ -130,19 +130,19 @@ class ControllerJpRadio {
    * 加え、全国ネット局用の`NATIONWIDE_AREA_ID`も含む)で選択済みのエリアIDの一覧を返す。
    * 何も選択されていなければ空配列(→全国47エリアを取得するデフォルト動作)。
    */
-  private getRadikoAreaIdArray(): string[] {
+  private getRadikoAreaIds(): string[] {
     if (this.config === null) {
       return [];
     }
-    const areaIdArray: string[] = [];
+    const areaIds: string[] = [];
     for (const region of AREA_REGIONS) {
-      for (const areaId of region.areaIdArray) {
+      for (const areaId of region.areaIds) {
         if (this.config.get(`radikoAreas.${areaId}`) === true) {
-          areaIdArray.push(areaId);
+          areaIds.push(areaId);
         }
       }
     }
-    return areaIdArray;
+    return areaIds;
   }
 
   /**
@@ -164,7 +164,7 @@ class ControllerJpRadio {
 
     for (const region of AREA_REGIONS) {
       section.content.push({ label: region.name });
-      for (const areaId of region.areaIdArray) {
+      for (const areaId of region.areaIds) {
         let label = AREA_KANJI.get(areaId);
         if (label === undefined) {
           label = areaId;
@@ -242,7 +242,7 @@ class ControllerJpRadio {
   /**
    * UI設定画面で選択されたブラウズ動作(ライブ/タイムフリー選択時に直接再生するか、
    * 番組情報モーダルを表示するか)を保存する。ブラウズ時に都度参照される設定のため、
-   * {@link JpRadio.updateBrowseMode}で即座に反映でき、再起動は不要。
+   * {@link RadioController.updateBrowseMode}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される選択値。
    */
   async saveBrowseModeSetting(data: { browseMode1: { value: string }; browseMode2: { value: string } }): Promise<void> {
@@ -267,7 +267,7 @@ class ControllerJpRadio {
 
   /**
    * UI設定画面で選択されたタイムフリー再生速度を保存する。再生開始時に都度参照される設定のため、
-   * {@link JpRadio.updateTempo}で即座に反映でき、再起動は不要。
+   * {@link RadioController.updateTempo}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される選択値。
    */
   async saveTempoSetting(data: { tempo: { value: string } }): Promise<void> {
@@ -284,7 +284,7 @@ class ControllerJpRadio {
 
   /**
    * UI設定画面で選択されたアルバムアート取得方式を保存する。表示時に都度参照される設定のため、
-   * {@link JpRadio.updateAlbumartType}で即座に反映でき、再起動は不要。
+   * {@link RadioController.updateAlbumartType}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される選択値。
    */
   async saveAlbumartSetting(data: { albumartType: { value: string } }): Promise<void> {
@@ -320,7 +320,7 @@ class ControllerJpRadio {
 
   /**
    * UI設定画面で入力/選択された番組表のデフォルト表示期間・日時表示書式を保存する。番組表表示時に
-   * 都度参照される設定のため、{@link JpRadio.updateTimetableDisplay}で即座に反映でき、再起動は不要。
+   * 都度参照される設定のため、{@link RadioController.updateTimetableDisplay}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される入力値。
    */
   async saveTimetableDisplaySetting(data: {
@@ -359,7 +359,7 @@ class ControllerJpRadio {
 
   /**
    * UI設定画面で選択されたエリア選択(`radikoAreas.<areaId>`)を保存する。ブラウズ時に都度参照される
-   * 設定のため、{@link JpRadio.updateRadikoAreaIdArray}で即座に反映でき、再起動は不要。
+   * 設定のため、{@link RadioController.updateRadikoAreaIds}で即座に反映でき、再起動は不要。
    * @param data キーがエリアID(例: 'JP13')、値がそのエリアを取得対象にするかどうかの真偽値。
    */
   async saveRadikoAreasSetting(data: Record<string, boolean>): Promise<void> {
@@ -376,7 +376,7 @@ class ControllerJpRadio {
       }
     }
     if (updated === true) {
-      this.appRadio?.updateRadikoAreaIdArray(this.getRadikoAreaIdArray());
+      this.appRadio?.updateRadikoAreaIds(this.getRadikoAreaIds());
       this.pushSettingsSavedToast();
     }
   }
@@ -434,7 +434,7 @@ class ControllerJpRadio {
 
   /**
    * プラグイン有効化時に呼ばれるライフサイクルメソッド。
-   * 設定値からアカウント情報とサービスポートを取り出し、{@link JpRadio}を起動してブラウズソースに登録する。
+   * 設定値からアカウント情報とサービスポートを取り出し、{@link RadioController}を起動してブラウズソースに登録する。
    */
   onStart(): Promise<void> {
     this.logger.info('IDX_I001');
@@ -446,7 +446,7 @@ class ControllerJpRadio {
       return defer.promise;
     }
 
-    // 同期的な初期化処理(設定読み込み・JpRadioの構築)で例外が起きた場合にプラグイン全体が
+    // 同期的な初期化処理(設定読み込み・RadioControllerの構築)で例外が起きた場合にプラグイン全体が
     // ハングしたりVolumioをクラッシュさせたりしないよう、try/catchで確実にdeferを解決する。
     try {
       this.mpdPlugin = this.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
@@ -456,7 +456,7 @@ class ControllerJpRadio {
       const servicePort = this.config.get('servicePort');
       const liveBrowseMode = this.config.get('browseMode1');
       const timeFreeBrowseMode = this.config.get('browseMode2');
-      const radikoAreaIdArray = this.getRadikoAreaIdArray();
+      const radikoAreaIds = this.getRadikoAreaIds();
       const tempo = this.getConfigNumber('tempo', 1);
       const programPeriodFrom = this.getConfigNumber('programPeriodFrom', 7);
       const programPeriodTo = this.getConfigNumber('programPeriodTo', 0);
@@ -467,9 +467,9 @@ class ControllerJpRadio {
 
       setRadioDelay(networkDelay);
 
-      this.appRadio = new JpRadio(
+      this.appRadio = new RadioController(
         servicePort, this.logger, account, this.commandRouter, this.serviceName,
-        liveBrowseMode, timeFreeBrowseMode, radikoAreaIdArray, tempo,
+        liveBrowseMode, timeFreeBrowseMode, radikoAreaIds, tempo,
         programPeriodFrom, programPeriodTo, timeFormat, albumartType,
       );
     } catch (error: any) {
@@ -509,7 +509,7 @@ class ControllerJpRadio {
   }
 
   /**
-   * プラグイン無効化時に呼ばれるライフサイクルメソッド。JpRadioを停止し、ブラウズソースから除去する。
+   * プラグイン無効化時に呼ばれるライフサイクルメソッド。RadioControllerを停止し、ブラウズソースから除去する。
    * アンインストール時もVolumioは無効化(停止)を経由してから削除するため、ここが両方をカバーする。
    */
   onStop(): Promise<void> {
@@ -628,7 +628,7 @@ class ControllerJpRadio {
 
   /**
    * VolumioのBrowseメニューに「RADIKO」ソースを追加する。選択時はカテゴリ選択のルートメニュー
-   * ({@link JpRadio.rootMenu})を表示する。
+   * ({@link RadioController.rootMenu})を表示する。
    */
   addToBrowseSources(): void {
     this.logger.info('IDX_I006', this.serviceName);
@@ -643,9 +643,9 @@ class ControllerJpRadio {
 
   /**
    * BrowseメニューでURIが選択された際に呼ばれ、対応するブラウズ結果を返す。
-   * `radiko` → ルートメニュー(ライブ/タイムフリー)、`radiko/live` → {@link JpRadio.radioStations}、
-   * `radiko/timefree` → {@link JpRadio.timeFreeStations}、
-   * `radiko/timetable/<stationId>` → {@link JpRadio.stationTimetable}、
+   * `radiko` → ルートメニュー(ライブ/タイムフリー)、`radiko/live` → {@link RadioController.radioStations}、
+   * `radiko/timefree` → {@link RadioController.timeFreeStations}、
+   * `radiko/timetable/<stationId>` → {@link RadioController.stationTimetable}、
    * `radiko/proginfo/<stationId>[?ft=&to=]` → 番組情報モーダルを表示(ブラウズ結果は返さず空を返す)。
    * @param curUri 選択されたURI。
    */
@@ -887,7 +887,7 @@ class ControllerJpRadio {
    * タイムフリー再生中はシーク位置付きの新URIに差し替える(`add`でキュー末尾に追加後、再生中だった項目を
    * `delete 0`で削除すると、mpdは残った項目の再生へ自動的に進む)。
    * ライブ再生中は、過去方向へのシークのみ現在放送中の番組の「追っかけ再生」(タイムフリー相当)に切り替える。
-   * 未来方向のシークは不可能なため、{@link JpRadio.forcePushSongState}でタイムバーを元の位置に戻してrejectする。
+   * 未来方向のシークは不可能なため、{@link RadioController.forcePushSongState}でタイムバーを元の位置に戻してrejectする。
    * @param timepos シーク先の再生位置(ミリ秒)。
    */
   seek(timepos: number): Promise<any> {
@@ -990,7 +990,7 @@ class ControllerJpRadio {
   /**
    * キュー内のURI(`http://localhost:9000/radiko/play/{stationID}`)を
    * clearAddPlayTrackが要求するトラック情報オブジェクトに展開する。
-   * タイトルやアルバムアートなどの表示用メタデータはURIに含めず、{@link JpRadio.getTrackMeta}で都度取得し直す
+   * タイトルやアルバムアートなどの表示用メタデータはURIに含めず、{@link RadioController.getTrackMeta}で都度取得し直す
    * (長い日本語テキストや画像URLをそのままURIに埋め込みたくないため)。
    * タイムフリー再生時は`?ft=&to=`クエリで放送区間を受け取る。
    * @param uri キュー内のURI。
@@ -1152,7 +1152,7 @@ class ControllerJpRadio {
 
   /**
    * 番組情報モーダルの「お気に入りに追加」ボタンから呼ばれる。Volumioコアの「radio-favourites」
-   * プレイリストへ直接書き込む({@link JpRadio.radioFavouriteStations}が読み出す先と同じ)。
+   * プレイリストへ直接書き込む({@link RadioController.radioFavouriteStations}が読み出す先と同じ)。
    * @param data {@link showProgInfoModal}のボタンから渡される番組情報。
    */
   addFavouriteFromProgInfoModal(data: ProgInfoData): void {

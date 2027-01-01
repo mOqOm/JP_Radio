@@ -119,14 +119,14 @@ export function getBroadcastDate(): string {
 
 /**
  * ラジオの一日は「05:00～29:00」として扱われるため、実時間ではなく
- * `cnvRadioTime`で補正した「ラジオ時間」での現在時刻を`yyyyMMddHHmmss`形式で返す。
+ * `toRadioTime`で補正した「ラジオ時間」での現在時刻を`yyyyMMddHHmmss`形式で返す。
  * 配信遅延分(`DELAY_SEC`)を差し引いた時刻を基準にする。
  */
 export function getCurrentRadioTime(): string {
   const adjustedNow = Date.now() - radioDelaySec * 1000;
   const src = formatFields(fieldsFromDate(new Date(adjustedNow + JST_OFFSET_MSEC)), 'yyyyMMddHHmmss');
   const today = formatFields(fieldsFromDate(new Date(adjustedNow - RADIO_DAY_START_MSEC + JST_OFFSET_MSEC)), 'yyyyMMdd');
-  return cnvRadioTime(src, today);
+  return toRadioTime(src, today);
 }
 
 /**
@@ -177,7 +177,7 @@ export function parseRadioTime(t: string): RadioTimeParts {
  * @param src 変換対象の`'yyyyMMddHHmmss'`形式の日時文字列。
  * @param today 基準となる「ラジオ日付」(`yyyyMMdd`)。srcの日付がこれと異なる場合、深夜番組とみなす。
  */
-export function cnvRadioTime(src: string, today: string): string {
+export function toRadioTime(src: string, today: string): string {
   const parts = parseRadioTime(src);
   const todayDate = today.slice(0, 8);
   let hour = parts.hour;
@@ -190,11 +190,11 @@ export function cnvRadioTime(src: string, today: string): string {
 }
 
 /**
- * {@link cnvRadioTime}の逆変換。`24:00`～`29:00`表記を翌日の`00:00`～`05:00`の実時刻表記に戻す。
+ * {@link toRadioTime}の逆変換。`24:00`～`29:00`表記を翌日の`00:00`～`05:00`の実時刻表記に戻す。
  * Radiko APIのタイムフリー再生パラメータ(`start_at`/`ft`/`end_at`/`to`)は実時刻表記を要求するため使う。
  * @param src 変換対象の`'yyyyMMddHHmmss'`形式の文字列(ラジオ時間表記)。
  */
-export function revCnvRadioTime(src: string): string {
+export function fromRadioTime(src: string): string {
   const parts = parseRadioTime(src);
   const hourNum = Number(parts.hour);
   if (hourNum < 24) {
@@ -208,7 +208,7 @@ export function revCnvRadioTime(src: string): string {
 
 /**
  * `'yyyyMMddHHmmss'`形式の実時刻文字列にN秒を加算する。タイムフリー再生の途中再開位置
- * (`revCnvRadioTime`で実時刻に戻した`ft` + 経過秒)を計算するために使う。
+ * (`fromRadioTime`で実時刻に戻した`ft` + 経過秒)を計算するために使う。
  * @param src 加算対象の`'yyyyMMddHHmmss'`形式の実時刻文字列。
  * @param seconds 加算する秒数。
  */
@@ -264,7 +264,7 @@ export function getTimeSpan(begin: string, end: string): number {
 
 /**
  * 番組がタイムフリーで再生可能(=既に放送開始済み)かどうかを判定する。
- * `ft`/`currentRadioTime`はどちらも{@link cnvRadioTime}で正規化された`'yyyyMMddHHmmss'`文字列
+ * `ft`/`currentRadioTime`はどちらも{@link toRadioTime}で正規化された`'yyyyMMddHHmmss'`文字列
  * (日付+時刻が矛盾なく連動している)なので、単純な文字列比較で時系列の前後関係を判定できる。
  * 「タイムフリーとして古すぎないか(保持期間内か)」はここでは判定しない(Radiko側APIの応答に委ねる)。
  * @param ft 判定対象の番組の放送開始時刻。
@@ -278,7 +278,7 @@ export function isWithinTimeFreeWindow(ft: string, currentRadioTime: string): bo
 export type ProgramTimeStatus = 'future' | 'live' | 'past';
 
 /**
- * 番組の放送状態を判定する。`ft`/`tt`/`currentRadioTime`はいずれも{@link cnvRadioTime}で
+ * 番組の放送状態を判定する。`ft`/`tt`/`currentRadioTime`はいずれも{@link toRadioTime}で
  * 正規化された`'yyyyMMddHHmmss'`文字列前提で、単純な文字列比較で時系列の前後関係を判定する。
  * @param ft 番組の放送開始時刻。
  * @param tt 番組の放送終了時刻。
@@ -298,7 +298,7 @@ export function getProgramTimeStatus(ft: string, tt: string, currentRadioTime: s
  * `ft`~`tt`の番組放送区間を、ユーザー設定の書式で整形する。書式は空白区切りで
  * `'<日付書式> <開始時刻書式>-<終了時刻書式>'`の3ブロックとして解釈する
  * (例: `'yyyy/MM/dd HH:mm-HH:mm'` => `'2026/07/25 12:00-13:00'`)。
- * `ft`/`tt`はラジオ時間表記(`24:00`~`29:00`表記を含みうる)のため、{@link revCnvRadioTime}で
+ * `ft`/`tt`はラジオ時間表記(`24:00`~`29:00`表記を含みうる)のため、{@link fromRadioTime}で
  * 実時刻に戻してからフォーマットする。
  * @param ft 番組の放送開始時刻(ラジオ時間表記)。
  * @param tt 番組の放送終了時刻(ラジオ時間表記)。
@@ -308,8 +308,8 @@ export function formatRadioTimeRange(ft: string, tt: string, pattern: string): s
   const [datePattern, timePattern = 'HH:mm-HH:mm'] = pattern.split(' ');
   const [startTimePattern, endTimePattern = 'HH:mm'] = timePattern.split('-');
 
-  const ftFields = fieldsFromDate(parseYyyyMMddHHmmss(revCnvRadioTime(ft)));
-  const ttFields = fieldsFromDate(parseYyyyMMddHHmmss(revCnvRadioTime(tt)));
+  const ftFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(ft)));
+  const ttFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(tt)));
 
   const datePart = formatFields(ftFields, datePattern);
   const startTimePart = formatFields(ftFields, startTimePattern);
@@ -329,8 +329,8 @@ export function formatRadioTimeRangeTimeOnly(ft: string, tt: string, pattern: st
   const [, timePattern = 'HH:mm-HH:mm'] = pattern.split(' ');
   const [startTimePattern, endTimePattern = 'HH:mm'] = timePattern.split('-');
 
-  const ftFields = fieldsFromDate(parseYyyyMMddHHmmss(revCnvRadioTime(ft)));
-  const ttFields = fieldsFromDate(parseYyyyMMddHHmmss(revCnvRadioTime(tt)));
+  const ftFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(ft)));
+  const ttFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(tt)));
 
   const startTimePart = formatFields(ftFields, startTimePattern);
   const endTimePart = formatFields(ttFields, endTimePattern);

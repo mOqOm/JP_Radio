@@ -4,12 +4,12 @@ import { XMLParser } from 'fast-xml-parser';
 import { format as utilFormat } from 'util';
 import pLimit from 'p-limit';
 
-import { PROG_DATE_AREA_URL, PROG_DAILY_STATION_URL } from '@/consts/radiko-urls';
+import { PROG_DATE_AREA_URL, PROG_DAILY_STATION_URL } from '@/consts/radiko-api';
 import type { RadikoProgramData } from '@/models/radiko-program-model';
 import type { RadikoXMLData } from '@/models/radiko-xml-station-model';
 import type { StationInfo } from '@/models/station-model';
 
-import { getBroadcastDate, getCurrentRadioTime, getCurrentRadioDate, cnvRadioTime, parseRadioTime, addDaysToDateOnly, toMinutePrecision } from '@/utils/radio-time';
+import { getBroadcastDate, getCurrentRadioTime, getCurrentRadioDate, toRadioTime, parseRadioTime, addDaysToDateOnly, toMinutePrecision } from '@/utils/radio-time';
 import { toArray } from '@/utils/xml';
 import { isStationRelevantForArea, isDuplicateAreaFreeStation } from '@/logic/station-filter';
 import type { LoggerEx } from '@/utils/logger';
@@ -29,7 +29,7 @@ const EMPTY_PROGRAM: RadikoProgramData = {
  * 番組表データを管理するModel層。取得したXMLをパースし、nedbのインメモリDBに保存・検索する。
  * 現在放送中の番組を高速に引けるよう、直近の検索結果を`cachedProgram`にキャッシュする。
  */
-export default class RdkProg {
+export default class ProgramService {
   private readonly logger: LoggerEx;
   private readonly db = Datastore.create({ inMemoryOnly: true });
   private readonly xmlParser = new XMLParser({
@@ -159,11 +159,11 @@ export default class RdkProg {
    * 指定エリア群の番組表XML(`PROG_DATE_AREA_URL`)を並列(最大5並列)で取得し、DBへ格納する。
    * 全国広域局(RN1/RN2/JOAK-FM)は`JP13`のみで処理し、NHK地方局(JO**)はエリアフリー局と
    * 重複しないよう1度だけ処理することで、同一番組の多重登録を防いでいる。
-   * @param areaIdArray 取得対象のエリアID一覧(例: `['JP13', 'JP14']`)。
+   * @param areaIds 取得対象のエリアID一覧(例: `['JP13', 'JP14']`)。
    * @param stationsMap 局IDから{@link StationInfo}を引くためのマップ(所属エリア判定に使用)。
    * @param whenBoot trueの場合は起動時取得としてラジオ時間(`getCurrentRadioDate`)基準の日付を使う。
    */
-  async updatePrograms(areaIdArray: Array<string>, stationsMap: Map<string, StationInfo> , whenBoot: boolean): Promise<void> {
+  async updatePrograms(areaIds: Array<string>, stationsMap: Map<string, StationInfo> , whenBoot: boolean): Promise<void> {
     // boot時は配信遅延込みのラジオ日付で，cron時(05:00ちょうどを含む)は遅延を含めない放送日で取得
     let currentDate: string;
     let bootOrCron: string;
@@ -179,7 +179,7 @@ export default class RdkProg {
     const limit = pLimit(5);
     const doneAreaFree = new Set<string>();
 
-    const tasks = areaIdArray.map((areaId) =>
+    const tasks = areaIds.map((areaId) =>
       limit(async () => {
         const url = utilFormat(PROG_DATE_AREA_URL, currentDate, areaId);
         try {
@@ -222,14 +222,14 @@ export default class RdkProg {
               if (pfm === undefined) {
                 pfm = '';
               }
-              const ft = cnvRadioTime(prog['@ft'], today);
+              const ft = toRadioTime(prog['@ft'], today);
               const program: RadikoProgramData = {
                 // FM802対策
                 station: String(stationId),
                 // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始日時(yyyyMMddHHmm)を付加して一意にする)
                 id: stationId + prog['@id'] + ft.slice(0, 12),
                 ft,
-                tt: cnvRadioTime(prog['@to'], today),
+                tt: toRadioTime(prog['@to'], today),
                 title: prog['title'],
                 pfm,
                 img: prog['img'],
@@ -298,13 +298,13 @@ export default class RdkProg {
             if (pfm === undefined) {
               pfm = '';
             }
-            const ft = cnvRadioTime(prog['@ft'], today);
+            const ft = toRadioTime(prog['@ft'], today);
             const program: RadikoProgramData = {
               station: String(stationId),
               // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始日時(yyyyMMddHHmm)を付加して一意にする)
               id: stationId + prog['@id'] + ft.slice(0, 12),
               ft,
-              tt: cnvRadioTime(prog['@to'], today),
+              tt: toRadioTime(prog['@to'], today),
               title: prog['title'],
               pfm,
               img: prog['img'],

@@ -1,5 +1,5 @@
 import { spawn } from 'child_process';
-import Radiko from '@/services/radiko-service';
+import RadikoService from '@/services/radiko-service';
 import { httpClient } from '@/utils/http-client';
 import { LoggerEx } from '@/utils/logger';
 
@@ -16,9 +16,9 @@ const STREAM_XML = '<urls><url timefree="0" areafree="0"><playlist_create_url>ht
 /** マスタープレイリストが返すメディアプレイリストURL。 */
 let medialistUrl: string;
 
-function createRadiko(): Radiko {
+function createRadiko(): RadikoService {
   const logger = new LoggerEx({ info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Console);
-  const radiko = new Radiko(logger, 9000);
+  const radiko = new RadikoService(logger, 9000);
   (radiko as any).token = 'token';
   radiko.stations.set('TBS', {} as any);
   return radiko;
@@ -30,7 +30,7 @@ function lastProxiedUrl(): string | null {
   return new URL(args[args.indexOf('-i') + 1]).searchParams.get('url');
 }
 
-describe('Radiko.fetchMedialist (中継先の制限)', () => {
+describe('RadikoService.fetchMedialist (中継先の制限)', () => {
   beforeEach(() => {
     mockSpawn.mockClear();
     mockGet.mockReset().mockImplementation(async (url: string) => {

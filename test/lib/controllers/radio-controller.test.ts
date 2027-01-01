@@ -1,7 +1,7 @@
 import cron from 'node-cron';
-import JpRadio from '@/controllers/radio-controller';
-import RdkProg from '@/services/prog-service';
-import { AUTH1_URL, AUTH2_URL, CHECK_URL, LOGIN_URL } from '@/consts/radiko-urls';
+import RadioController from '@/controllers/radio-controller';
+import ProgramService from '@/services/program-service';
+import { AUTH1_URL, AUTH2_URL, CHECK_URL, LOGIN_URL } from '@/consts/radiko-api';
 import { httpClient, HttpError } from '@/utils/http-client';
 import { LoggerEx } from '@/utils/logger';
 import { setRadioDelay } from '@/utils/radio-time';
@@ -49,7 +49,7 @@ async function respond(url: string): Promise<any> {
 
 const createdLoggers: jest.Mock[] = [];
 
-function createRadio(loginAccount: LoginAccount | null = null): { radio: JpRadio; commandRouter: any; state: any } {
+function createRadio(loginAccount: LoginAccount | null = null): { radio: RadioController; commandRouter: any; state: any } {
   const state: any = { position: 0, duration: 0, seek: 0 };
   const commandRouter = {
     pushToastMessage: jest.fn(),
@@ -63,7 +63,7 @@ function createRadio(loginAccount: LoginAccount | null = null): { radio: JpRadio
   const error = jest.fn();
   createdLoggers.push(error);
   const logger = new LoggerEx({ info: jest.fn(), warn: jest.fn(), error } as unknown as Console);
-  const radio = new JpRadio(9000, logger, loginAccount, commandRouter, 'jp_radio');
+  const radio = new RadioController(9000, logger, loginAccount, commandRouter, 'jp_radio');
   // 実際にポートを開かず、即座に待ち受け開始したことにする
   const server = { on: jest.fn(() => server), close: jest.fn() } as any;
   (radio as any).app.listen = jest.fn((_port: number, _host: string, callback: () => void) => {
@@ -107,7 +107,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe('JpRadio.start (起動時の初期化の再試行)', () => {
+describe('RadioController.start (起動時の初期化の再試行)', () => {
   it('LAN側から接続できないよう、127.0.0.1だけで待ち受ける', async () => {
     const { radio } = createRadio();
     await radio.start();
@@ -252,10 +252,10 @@ describe('JpRadio.start (起動時の初期化の再試行)', () => {
   });
 });
 
-describe('JpRadio.getLiveSeekMsec (ライブ再生の現在位置)', () => {
+describe('RadioController.getLiveSeekMsec (ライブ再生の現在位置)', () => {
   async function createLiveRadio(programs: Array<[string, string, string]>): Promise<ReturnType<typeof createRadio>> {
     const created = createRadio();
-    const programService = new RdkProg(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Console));
+    const programService = new ProgramService(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Console));
     for (const [station, ft, tt] of programs) {
       await programService.putProgram({ station, id: station + ft, ft, tt, title: 't', pfm: '', img: '', info: '' });
     }

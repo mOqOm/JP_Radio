@@ -5,7 +5,7 @@ import type { AddressInfo } from 'net';
 import express from 'express';
 import type { Response } from 'express';
 import StreamSession from '@/services/stream-session-service';
-import type Radiko from '@/services/radiko-service';
+import type RadikoService from '@/services/radiko-service';
 import type { LoggerEx } from '@/utils/logger';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
 
@@ -58,7 +58,7 @@ describe('StreamSession', () => {
   let res: FakeResponse;
 
   const createSession = (timeFreeQuery?: TimeFreeQuery): StreamSession => new StreamSession(
-    { play } as unknown as Radiko, 'TBS', logger as unknown as LoggerEx, onStarted, onStopped, timeFreeQuery,
+    { play } as unknown as RadikoService, 'TBS', logger as unknown as LoggerEx, onStarted, onStopped, timeFreeQuery,
   );
   const start = async (timeFreeQuery?: TimeFreeQuery): Promise<void> => {
     createSession(timeFreeQuery).start(res as unknown as Response);

@@ -3,13 +3,13 @@ import {
   getCurrentRadioTime,
   getCurrentRadioDate,
   parseRadioTime,
-  cnvRadioTime,
+  toRadioTime,
   formatTimeString,
   formatHourMinute,
   toMinutePrecision,
   getTimeSpan,
   isWithinTimeFreeWindow,
-  revCnvRadioTime,
+  fromRadioTime,
   addSecondsToTimeString,
 } from '@/utils/radio-time';
 
@@ -24,30 +24,30 @@ describe('parseRadioTime', () => {
   });
 });
 
-describe('cnvRadioTime', () => {
+describe('toRadioTime', () => {
   it('当日日付と一致する場合はそのまま', () => {
-    expect(cnvRadioTime('20250831120000', '20250831')).toBe('20250831120000');
+    expect(toRadioTime('20250831120000', '20250831')).toBe('20250831120000');
   });
 
   it('深夜0:00~5:00は前日日付+24時間表記になる', () => {
     // 2025/09/01 02:30:00 は「ラジオ日付」的には2025/08/31の26:30:00として扱う
-    expect(cnvRadioTime('20250901023000', '20250831')).toBe('20250831263000');
+    expect(toRadioTime('20250901023000', '20250831')).toBe('20250831263000');
   });
 });
 
-describe('revCnvRadioTime', () => {
+describe('fromRadioTime', () => {
   it('24時以降の表記を翌日の実時刻に戻す', () => {
-    expect(revCnvRadioTime('20250831263000')).toBe('20250901023000');
+    expect(fromRadioTime('20250831263000')).toBe('20250901023000');
   });
 
   it('23時台以前はそのまま(既に実時刻)', () => {
-    expect(revCnvRadioTime('20250831120000')).toBe('20250831120000');
+    expect(fromRadioTime('20250831120000')).toBe('20250831120000');
   });
 
-  it('cnvRadioTimeの逆変換になっている', () => {
+  it('toRadioTimeの逆変換になっている', () => {
     const original = '20250901023000';
-    const radioTime = cnvRadioTime(original, '20250831');
-    expect(revCnvRadioTime(radioTime)).toBe(original);
+    const radioTime = toRadioTime(original, '20250831');
+    expect(fromRadioTime(radioTime)).toBe(original);
   });
 });
 

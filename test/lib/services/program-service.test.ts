@@ -1,4 +1,4 @@
-import RdkProg from '@/services/prog-service';
+import ProgramService from '@/services/program-service';
 import { httpClient } from '@/utils/http-client';
 import { LoggerEx } from '@/utils/logger';
 
@@ -41,7 +41,7 @@ ${progsXml}
 </radiko>`;
 }
 
-describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う機能)', () => {
+describe('ProgramService (30日表示期間で週次APIの範囲外の日付を補う機能)', () => {
   beforeEach(() => {
     mockGet.mockReset();
   });
@@ -54,7 +54,7 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
     });
 
     const logger = new LoggerEx(console as unknown as Console);
-    const prog = new RdkProg(logger);
+    const prog = new ProgramService(logger);
 
     const result = await prog.getStationProgramsForDate('TBS', '20260601');
 
@@ -84,7 +84,7 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
     });
 
     const logger = new LoggerEx(console as unknown as Console);
-    const prog = new RdkProg(logger);
+    const prog = new ProgramService(logger);
 
     const result = await prog.getStationProgramsForDates('TBS', ['20260610', '20260611']);
 
@@ -104,7 +104,7 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
 
     const logger = new LoggerEx(console as unknown as Console);
     const errorSpy = jest.spyOn(logger, 'error');
-    const prog = new RdkProg(logger);
+    const prog = new ProgramService(logger);
 
     const result = await prog.getStationProgramsForDate('TBS', '20260601');
 
@@ -126,7 +126,7 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
     });
 
     const logger = new LoggerEx(console as unknown as Console);
-    const prog = new RdkProg(logger);
+    const prog = new ProgramService(logger);
 
     // 事前にDBへ2日分投入(範囲内の20260620と、範囲外の20260625)
     await prog.getStationProgramsForDate('TBS', '20260620');
@@ -143,7 +143,7 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
     const respond = (progs: Parameters<typeof dailyStationXmlMulti>[0]): void => {
       mockGet.mockResolvedValue({ body: dailyStationXmlMulti(progs), headers: {}, statusCode: 200 });
     };
-    const prog = new RdkProg(new LoggerEx(console as unknown as Console));
+    const prog = new ProgramService(new LoggerEx(console as unknown as Console));
     respond([{ id: '1', ft: '20260619180000', to: '20260619210000', title: '前日' }]);
     await prog.getStationProgramsForDate('TBS', '20260619');
     respond([

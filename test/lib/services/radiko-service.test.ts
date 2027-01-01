@@ -1,5 +1,5 @@
-import Radiko from '@/services/radiko-service';
-import { AUTH1_URL, AUTH2_URL, CHECK_URL } from '@/consts/radiko-urls';
+import RadikoService from '@/services/radiko-service';
+import { AUTH1_URL, AUTH2_URL, CHECK_URL } from '@/consts/radiko-api';
 import { httpClient, HttpError } from '@/utils/http-client';
 import { LoggerEx } from '@/utils/logger';
 
@@ -66,7 +66,7 @@ function areaStationsXml(areaName: string, ids: Array<string | number>): string 
   return `<?xml version="1.0" encoding="UTF-8"?><stations area_name="${areaName}">${stations}</stations>`;
 }
 
-describe('Radiko.getStations (GitHub issue #21: FM802が表示されない)', () => {
+describe('RadikoService.getStations (GitHub issue #21: FM802が表示されない)', () => {
   beforeEach(() => {
     mockGet.mockReset();
     mockGet.mockImplementation(async (url: string) => {
@@ -84,7 +84,7 @@ describe('Radiko.getStations (GitHub issue #21: FM802が表示されない)', ()
 
   it('非プレミアム(エリアのみ)ユーザーでも、大阪エリア(JP27)でFM802が局一覧に含まれる', async () => {
     const logger = new LoggerEx(console as unknown as Console);
-    const radiko = new Radiko(logger, 9000);
+    const radiko = new RadikoService(logger, 9000);
     // getToken()/auth1/auth2(実際のRadiko認証)を経由せず、エリア判定だけを直接検証する
     (radiko as any).areaId = 'JP27';
 
@@ -98,13 +98,13 @@ describe('Radiko.getStations (GitHub issue #21: FM802が表示されない)', ()
   });
 });
 
-describe('Radiko.init (通信失敗時の続行・やり直し)', () => {
+describe('RadikoService.init (通信失敗時の続行・やり直し)', () => {
   const acct = { mail: 'a@example.com', pass: 'pass' };
   /** 取得に失敗させるURL(部分一致)。 */
   let failingUrls: string[];
   /** ログイン確認の応答。 */
   let checkLogin: () => Promise<any>;
-  let radiko: Radiko;
+  let radiko: RadikoService;
 
   const notLoggedIn = async (): Promise<never> => {
     throw new HttpError('Response code 400', 400);
@@ -139,7 +139,7 @@ describe('Radiko.init (通信失敗時の続行・やり直し)', () => {
       }
       return { body: areaStationsXml('DUMMY', ['DUMMY1', 'DUMMY2']), headers: {}, statusCode: 200 };
     });
-    radiko = new Radiko(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Console), 9000);
+    radiko = new RadikoService(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Console), 9000);
   });
 
   it('自エリア以外の取得に失敗しても、取れたエリアで続行する', async () => {

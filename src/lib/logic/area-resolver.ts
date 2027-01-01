@@ -1,7 +1,7 @@
 import { NATIONWIDE_AREA_ID } from '@/consts/area-name';
 
 /**
- * 自身のエリア情報文字列(`Radiko.getMyAreaId()`の戻り値、`'JP13/AreaFree'`形式)と
+ * 自身のエリア情報文字列(`RadikoService.getMyAreaId()`の戻り値、`'JP13/AreaFree'`形式)と
  * 局一覧に実際に含まれる全エリアIDから、番組表取得対象のエリアID配列を決定する。
  * 設定画面(`radikoAreas`)でエリアを選択していれば、原則としてそのエリア(+`NATIONWIDE_AREA_ID`が
  * 選択されている場合のみ、全国ネット局分の番組表取得に必要な`'JP13'`)だけを対象にする
@@ -14,16 +14,16 @@ import { NATIONWIDE_AREA_ID } from '@/consts/area-name';
  * 未選択(空配列)の場合、エリアフリー会員なら全国47エリア、それ以外は局一覧に実際に含まれる
  * 全エリア(関東圏の他エリア局などを含む、BAYFM78/NACK5/YFMのような局の番組情報欠落を防ぐため)、
  * それも空なら自エリア+JP13にフォールバックする。
- * @param myAreaId `Radiko.getMyAreaId()`の戻り値(`'JP13/AreaFree'`形式、未ログイン時は`'JP13/'`)。
+ * @param myAreaId `RadikoService.getMyAreaId()`の戻り値(`'JP13/AreaFree'`形式、未ログイン時は`'JP13/'`)。
  *   未初期化の場合はundefined。
- * @param stationAreaIdArray 局一覧に実際に含まれる全エリアIDの一覧。
- * @param selectedAreaIdArray 設定画面で選択したエリアIDの一覧(`NATIONWIDE_AREA_ID`を含みうる)。
+ * @param stationAreaIds 局一覧に実際に含まれる全エリアIDの一覧。
+ * @param selectedAreaIds 設定画面で選択したエリアIDの一覧(`NATIONWIDE_AREA_ID`を含みうる)。
  *   未指定/空なら未選択時の既定動作にフォールバックする。
  * @returns 番組表取得対象とすべき実エリアIDの配列。
  */
-export function resolveAreaIdArray(myAreaId: string | undefined, stationAreaIdArray: readonly string[], selectedAreaIdArray: readonly string[] = []): string[] {
-  if (selectedAreaIdArray.length > 0) {
-    const areaSet = new Set(selectedAreaIdArray);
+export function resolveAreaIds(myAreaId: string | undefined, stationAreaIds: readonly string[], selectedAreaIds: readonly string[] = []): string[] {
+  if (selectedAreaIds.length > 0) {
+    const areaSet = new Set(selectedAreaIds);
     if (areaSet.has(NATIONWIDE_AREA_ID)) {
       // 全国ネット局(regionName === '全国')の番組表は'JP13'取得時にしか含まれないため、
       // 選択されている場合のみ'JP13'を加える(NATIONWIDE_AREA_ID自体は実エリアIDではないため除く)
@@ -50,8 +50,8 @@ export function resolveAreaIdArray(myAreaId: string | undefined, stationAreaIdAr
   if (idArray[1] === 'AreaFree') {
     return Array.from({ length: 47 }, (_, i) => `JP${i + 1}`);
   }
-  if (stationAreaIdArray.length > 0) {
-    return [...stationAreaIdArray];
+  if (stationAreaIds.length > 0) {
+    return [...stationAreaIds];
   }
   return [idArray[0], 'JP13'];
 }
@@ -60,13 +60,13 @@ export function resolveAreaIdArray(myAreaId: string | undefined, stationAreaIdAr
  * 局一覧のBrowse表示(ライブ/タイムフリー/検索)を「エリア選択」設定で絞り込むべきエリアID集合を返す。
  * 設定画面で1つ以上エリアを選択していれば会員種別によらず絞り込みを行い、未選択(空配列)ならnull
  * (絞り込みなし=全局対象)を返す。全国ネット局(regionName === '全国')も他の局と同様に扱われ、
- * `NATIONWIDE_AREA_ID`が選択されている場合のみ表示対象になる({@link JpRadio.#isStationInAreaFilter}参照)。
- * @param selectedAreaIdArray 設定画面で選択したエリアIDの一覧(`NATIONWIDE_AREA_ID`を含みうる)。
+ * `NATIONWIDE_AREA_ID`が選択されている場合のみ表示対象になる({@link RadioController.#isStationInAreaFilter}参照)。
+ * @param selectedAreaIds 設定画面で選択したエリアIDの一覧(`NATIONWIDE_AREA_ID`を含みうる)。
  * @returns 絞り込み対象のエリアID集合。絞り込み不要ならnull。
  */
-export function resolveAreaFilter(selectedAreaIdArray: readonly string[]): Set<string> | null {
-  if (selectedAreaIdArray.length === 0) {
+export function resolveAreaFilter(selectedAreaIds: readonly string[]): Set<string> | null {
+  if (selectedAreaIds.length === 0) {
     return null;
   }
-  return new Set(selectedAreaIdArray);
+  return new Set(selectedAreaIds);
 }

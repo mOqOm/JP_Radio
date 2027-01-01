@@ -1,7 +1,7 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
-import JpRadio from '@/controllers/radio-controller';
-import RdkProg from '@/services/prog-service';
+import RadioController from '@/controllers/radio-controller';
+import ProgramService from '@/services/program-service';
 import StreamSession from '@/services/stream-session-service';
 import { httpClient } from '@/utils/http-client';
 import { LoggerEx } from '@/utils/logger';
@@ -30,7 +30,7 @@ interface StartedSession {
   onStopped: (completed: boolean) => void;
 }
 
-describe('JpRadio (タイムフリー再生・番組表)', () => {
+describe('RadioController (タイムフリー再生・番組表)', () => {
   let radio: any;
   let state: any;
   let stateMachine: any;
@@ -50,11 +50,11 @@ describe('JpRadio (タイムフリー再生・番組表)', () => {
       playQueue: { arrayQueue: [{ uri: `http://localhost:9000/radiko/play/TBS?${QUERY}`, name: 'キューのタイトル' }] },
     };
     const logger = new LoggerEx({ info: jest.fn(), warn: jest.fn(), error } as unknown as Console);
-    radio = new JpRadio(9000, logger, null, {
+    radio = new RadioController(9000, logger, null, {
       stateMachine, servicePushState: jest.fn(), pushToastMessage: jest.fn(), volumioPushQueue: jest.fn(),
     }, 'jp_radio');
     radio.radikoService = { stations: new Map([['TBS', { name: 'TBSラジオ' }]]), getStationName: async () => 'TBSラジオ' };
-    radio.programService = new RdkProg(logger);
+    radio.programService = new ProgramService(logger);
     server = radio.app.listen(0, '127.0.0.1');
     await new Promise((resolve) => server.once('listening', resolve));
   });
@@ -134,7 +134,7 @@ describe('JpRadio (タイムフリー再生・番組表)', () => {
     expect(mockGet).toHaveBeenCalledTimes(1);
 
     mockGet.mockRejectedValue(new Error('offline'));
-    radio.programService = new RdkProg(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error } as unknown as Console));
+    radio.programService = new ProgramService(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error } as unknown as Console));
     (await play()).onStarted();
     await jest.advanceTimersByTimeAsync(3000);
     await new Promise((resolve) => setImmediate(resolve));

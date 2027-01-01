@@ -1,6 +1,6 @@
 import type { Response } from 'express';
 import type { ChildProcess } from 'child_process';
-import Radiko from './radiko-service';
+import RadikoService from './radiko-service';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
 import type { LoggerEx } from '@/utils/logger';
 
@@ -41,7 +41,7 @@ export default class StreamSession {
    * @param resumeSeek 指定すると、タイムフリー再生をこの実時刻(`'yyyyMMddHHmmss'`)から開始する(途中再開用)。
    */
   constructor(
-    private readonly radikoService: Radiko,
+    private readonly radikoService: RadikoService,
     private readonly station: string,
     private readonly logger: LoggerEx,
     private readonly onFirstStreamStarted: () => void,

@@ -2,6 +2,22 @@
 
 コードだけでは理由が分かりにくい仕様と、変更時に守ることをまとめた開発者向けの資料です。radiko側の仕様は公式に公開されたものではなく、実際の応答から確認した内容です。
 
+## 構成(MVC)
+
+画面はVolumioが描画するため、このプラグインのViewは「Volumioに渡す表示データの組み立て」を指します。
+
+| 役割 | 場所 | 内容 |
+|---|---|---|
+| Model | `src/lib/services/` | radikoとの通信、番組表の保存、ffmpegの管理 |
+| Model | `src/lib/models/` | データの型 |
+| Model | `src/lib/logic/` | 通信や状態を持たない判定・選択の処理 |
+| View | `radio-controller.ts`、`index.ts` の一部 | 局一覧・番組表・番組情報モーダルの表示データ。まだControllerから分離していない |
+| Controller | `src/index.ts` | Volumioからの呼び出しの受付 |
+| Controller | `src/lib/controllers/` | 内部サーバーと再生の制御 |
+| 共通 | `src/lib/utils/`、`src/lib/consts/`、`src/lib/types/` | 汎用の処理、定数、外部ライブラリの型定義 |
+
+ファイル名はkebab-caseで、役割を末尾に付けます(`-controller`、`-service`、`-model`)。クラスを持つファイルは、クラス名と対応させます(例: `program-service.ts` の `ProgramService`)。`index.ts` の `ControllerJpRadio` は、Volumioプラグインの慣例に合わせた例外です。
+
 ## 放送日と時刻
 
 ### 1日の区切りは5時
@@ -22,7 +38,7 @@ radikoの番組表は、**5:00から翌5:00まで**を1日分として扱いま�
 | `getCurrentRadioDate()` | 画面に出す「今日」。配信遅延を差し引く |
 | `getBroadcastDate()` | 番組表の定期更新。5:00ちょうどに新しい放送日を返すよう、遅延を差し引かない |
 | `getCurrentRadioTime()` | 現在のラジオ時間。番組の放送状態の判定に使う |
-| `cnvRadioTime()` / `revCnvRadioTime()` | 実時刻とラジオ時間の相互変換。radikoの再生APIには実時刻を渡す |
+| `toRadioTime()` / `fromRadioTime()` | 実時刻とラジオ時間の相互変換。radikoの再生APIには実時刻を渡す |
 
 時刻は本体のタイムゾーンによらず日本時間で計算します。ただし、番組表の定期更新(5、11、17、23時)だけは本体のタイムゾーンで動きます。
 

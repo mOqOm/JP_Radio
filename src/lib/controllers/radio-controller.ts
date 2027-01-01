@@ -1,7 +1,7 @@
 import express, { Application, Request, Response } from 'express';
 import cron from 'node-cron';
-import RdkProg from '@/services/prog-service';
-import Radiko from '@/services/radiko-service';
+import ProgramService from '@/services/program-service';
+import RadikoService from '@/services/radiko-service';
 import StreamSession from '@/services/stream-session-service';
 import type { BrowseItem, BrowseList, BrowseResult } from '@/models/browse-result-model';
 import type { StationInfo } from '@/models/station-model';
@@ -13,10 +13,10 @@ import type { ProgInfoData } from '@/models/prog-info-model';
 
 import {
   getRadioDelay, getCurrentRadioTime, getCurrentRadioDate, formatTimeString, formatHourMinute, getTimeSpan,
-  revCnvRadioTime, addSecondsToTimeString, parseRadioTime, getProgramTimeStatus, formatDateOnly, addDaysToDateOnly,
+  fromRadioTime, addSecondsToTimeString, parseRadioTime, getProgramTimeStatus, formatDateOnly, addDaysToDateOnly,
   formatRadioTimeRange, formatRadioTimeRangeTimeOnly,
 } from '@/utils/radio-time';
-import { resolveAreaIdArray, resolveAreaFilter } from '@/logic/area-resolver';
+import { resolveAreaIds, resolveAreaFilter } from '@/logic/area-resolver';
 import { NATIONWIDE_AREA_ID } from '@/consts/area-name';
 import { messageCatalog } from '@/utils/message-catalog';
 import type { LoggerEx } from '@/utils/logger';
@@ -31,10 +31,10 @@ const RESUME_END_MARGIN_SEC = 30;
 
 /**
  * RadikoストリーミングのためのExpress HTTPサーバ兼コントローラ。
- * {@link Radiko}(Model)から局一覧・番組データを取得してVolumioのBrowse/再生用データに変換し、
+ * {@link RadikoService}(Model)から局一覧・番組データを取得してVolumioのBrowse/再生用データに変換し、
  * `/radiko/play/:stationID`へのリクエストごとに{@link StreamSession}でffmpegストリームを開始する。
  */
-export default class JpRadio {
+export default class RadioController {
   private readonly app: Application;
   private server: ReturnType<Application['listen']> | null = null;
   private readonly programUpdateTask: ReturnType<typeof cron.schedule>;
@@ -43,8 +43,8 @@ export default class JpRadio {
   private readonly logger: LoggerEx;
   private readonly loginAccount: LoginAccount | null;
   private readonly commandRouter: any;
-  private programService: RdkProg | null = null;
-  private radikoService: Radiko | null = null;
+  private programService: ProgramService | null = null;
+  private radikoService: RadikoService | null = null;
   private currentStationId: string = '';
   private liveStateRefreshCountdown: number = 0;
   /**
@@ -61,7 +61,7 @@ export default class JpRadio {
   // (詳細は末尾のupdate*系メソッド群を参照)。
   private liveBrowseMode: string;
   private timeFreeBrowseMode: string;
-  private radikoAreaIdArray: string[];
+  private radikoAreaIds: string[];
   private tempo: number;
   /** タイムフリー番組表のページングのデフォルト範囲(過去方向、日数)。 */
   private programPeriodFrom: number;
@@ -86,14 +86,14 @@ export default class JpRadio {
    * @param serviceName BrowseItemの`service`に設定するサービス名。
    * @param liveBrowseMode ライブ局選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
    * @param timeFreeBrowseMode タイムフリー番組選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
-   * @param radikoAreaIdArray エリアフリー会員が設定画面で選択した、番組表取得対象のエリアID一覧。
+   * @param radikoAreaIds エリアフリー会員が設定画面で選択した、番組表取得対象のエリアID一覧。
    * @param tempo タイムフリー再生の速度倍率。
    * @param programPeriodFrom タイムフリー番組表のページングのデフォルト範囲(過去方向、日数)。
    * @param programPeriodTo タイムフリー番組表のページングのデフォルト範囲(未来方向、日数)。
    * @param timeFormat 番組表示用の日時フォーマット。
    * @param albumartType アルバムアート取得方式。
    */
-  constructor(port = 0, logger: LoggerEx, loginAccount: LoginAccount | null = null, commandRouter: any, serviceName: string, liveBrowseMode = 'type1', timeFreeBrowseMode = 'type1', radikoAreaIdArray: string[] = [], tempo = 1, programPeriodFrom = 7, programPeriodTo = 7, timeFormat = 'yyyy/MM/dd HH:mm-HH:mm', albumartType = 'type3') {
+  constructor(port = 0, logger: LoggerEx, loginAccount: LoginAccount | null = null, commandRouter: any, serviceName: string, liveBrowseMode = 'type1', timeFreeBrowseMode = 'type1', radikoAreaIds: string[] = [], tempo = 1, programPeriodFrom = 7, programPeriodTo = 7, timeFormat = 'yyyy/MM/dd HH:mm-HH:mm', albumartType = 'type3') {
     this.app = express();
     this.port = port;
     this.logger = logger;
@@ -102,7 +102,7 @@ export default class JpRadio {
     this.serviceName = serviceName;
     this.liveBrowseMode = liveBrowseMode;
     this.timeFreeBrowseMode = timeFreeBrowseMode;
-    this.radikoAreaIdArray = radikoAreaIdArray;
+    this.radikoAreaIds = radikoAreaIds;
     this.tempo = tempo;
     this.programPeriodFrom = programPeriodFrom;
     this.programPeriodTo = programPeriodTo;
@@ -110,7 +110,7 @@ export default class JpRadio {
     this.albumartType = albumartType;
 
     // 番組表データ更新（6h間隔）
-    this.programUpdateTask = cron.schedule('0 5,11,17,23 * * *', this.#pgupdate.bind(this), {
+    this.programUpdateTask = cron.schedule('0 5,11,17,23 * * *', this.#updatePrograms.bind(this), {
       scheduled: false
     });
     // 再生画面更新（60s間隔;getCurrentRadioTimeに対して1sずらし）
@@ -134,11 +134,11 @@ export default class JpRadio {
   /**
    * 「エリア選択」設定を再起動無しで更新する。番組表取得対象エリアが変わりうるため、
    * 反映と合わせてバックグラウンドで番組表を再取得する(完了を待たずに返る)。
-   * @param radikoAreaIdArray 設定画面で選択されたエリアIDの一覧。
+   * @param radikoAreaIds 設定画面で選択されたエリアIDの一覧。
    */
-  updateRadikoAreaIdArray(radikoAreaIdArray: string[]): void {
-    this.radikoAreaIdArray = radikoAreaIdArray;
-    void this.#pgupdate();
+  updateRadikoAreaIds(radikoAreaIds: string[]): void {
+    this.radikoAreaIds = radikoAreaIds;
+    void this.#updatePrograms();
   }
 
   /**
@@ -247,7 +247,7 @@ export default class JpRadio {
         if (typeof seekParam === 'string' && seekParam !== '') {
           // 明示的なシーク指定(index.tsのseek()から)。#resolveResumeによる自動再開より優先する。
           resumePositionSec = Number(seekParam);
-          resumeSeek = addSecondsToTimeString(revCnvRadioTime(timeFreeQuery.ft), resumePositionSec);
+          resumeSeek = addSecondsToTimeString(fromRadioTime(timeFreeQuery.ft), resumePositionSec);
           // timeFreeProgressを即座に同期しておく。ストリーム開始直後はmpdのduration/seek報告が
           // 安定するまで数秒かかることがあり、その間に#startTimeFreeProgressTrackingの自己修復が
           // 発火すると、ここを更新しないままだと古い(シーク前の)位置にタイムバーが巻き戻ってしまう。
@@ -445,7 +445,7 @@ export default class JpRadio {
       progress.positionSec > 0 &&
       progress.positionSec < getTimeSpan(formatTimeString(query.ft), formatTimeString(query.to)) - RESUME_END_MARGIN_SEC
     ) {
-      const seek = addSecondsToTimeString(revCnvRadioTime(query.ft), progress.positionSec);
+      const seek = addSecondsToTimeString(fromRadioTime(query.ft), progress.positionSec);
       return { seek, positionSec: progress.positionSec };
     }
     this.timeFreeProgress = { station, ft: query.ft, to: query.to, positionSec: 0 };
@@ -1204,7 +1204,7 @@ export default class JpRadio {
   }
 
   /**
-   * 自身のエリアID・会員種別を`'JP13/premium'`形式で返す(`Radiko.getMyAreaId()`のパススルー)。
+   * 自身のエリアID・会員種別を`'JP13/premium'`形式で返す(`RadikoService.getMyAreaId()`のパススルー)。
    * エリア選択設定画面で「自分のエリア」を示すために使う。
    */
   async getMyAreaId(): Promise<string> {
@@ -1355,8 +1355,8 @@ export default class JpRadio {
       return;
     }
 
-    this.programService = new RdkProg(this.logger);
-    this.radikoService = new Radiko(this.logger, this.port);
+    this.programService = new ProgramService(this.logger);
+    this.radikoService = new RadikoService(this.logger, this.port);
     // ここで時間かかり過ぎて，
     //   Plugin music_service jp_radio failed to complete 'onStart' in a timely fashion
     // って怒られるので，awaitを外してみた。
@@ -1396,7 +1396,7 @@ export default class JpRadio {
   }
 
   /**
-   * 定期更新タスクとHTTPサーバを停止し、Model層(Radiko/RdkProg)の参照を破棄する。
+   * 定期更新タスクとHTTPサーバを停止し、Model層(Radiko/ProgramService)の参照を破棄する。
    */
   async stop(): Promise<void> {
     if (this.server !== null) {
@@ -1428,7 +1428,7 @@ export default class JpRadio {
    * (自エリアを強制的には含めない)。
    */
   async #getSelectedAreaFilter(): Promise<Set<string> | null> {
-    const areaFilter = resolveAreaFilter(this.radikoAreaIdArray);
+    const areaFilter = resolveAreaFilter(this.radikoAreaIds);
     if (areaFilter === null) {
       return null;
     }
@@ -1494,7 +1494,7 @@ export default class JpRadio {
       await radikoService.init(this.loginAccount);
     }
     if (this.radikoService === radikoService) {
-      await this.#pgupdate(true);
+      await this.#updatePrograms(true);
     }
   }
 
@@ -1503,10 +1503,10 @@ export default class JpRadio {
    * エリア(+全国ネット局分の'JP13')分だけを対象にする(選択エリア以外はBrowse表示からも
    * 絞り込まれ表示されないため)。未選択の場合、エリアフリーでない会員も局一覧に実際に含まれる
    * 全エリア分を対象にすることで、隣接エリア局(BAYFM78/NACK5/YFMなど)の番組情報が
-   * 欠落しないようにしている({@link resolveAreaIdArray}参照)。
+   * 欠落しないようにしている({@link resolveAreaIds}参照)。
    * @param whenBoot trueの場合は起動時呼び出しとしてトースト通知を出す。
    */
-  async #pgupdate(whenBoot = false): Promise<void> {
+  async #updatePrograms(whenBoot = false): Promise<void> {
     // 更新中にstop()されるとthis.programServiceがnullになるため、参照を控えておく
     const programService = this.programService;
     if (programService !== null) {
@@ -1524,12 +1524,12 @@ export default class JpRadio {
 
       // エリアフリーでない場合も、局一覧(関東圏の他エリア局など)に実際に含まれる全エリアの番組表を取得する
       // (自分のエリアだけだとBAYFM78/NACK5/YFMのような他エリアの局の番組情報が取れないため)
-      const stationAreaIdArray = Array.from(new Set(Array.from(stationsMap.values()).map((s) => s.areaId)));
-      const areaIdArray = resolveAreaIdArray(myAreaId, stationAreaIdArray, this.radikoAreaIdArray);
-      //const areaIDs = new Array('JP13', 'JP27') // デバッグ用(東京/大阪だけ)
+      const stationAreaIds = Array.from(new Set(Array.from(stationsMap.values()).map((s) => s.areaId)));
+      const areaIds = resolveAreaIds(myAreaId, stationAreaIds, this.radikoAreaIds);
+      //const areaIds = new Array('JP13', 'JP27') // デバッグ用(東京/大阪だけ)
 
       const updateStartTime = new Date();
-      await programService.updatePrograms(areaIdArray, stationsMap, whenBoot);
+      await programService.updatePrograms(areaIds, stationsMap, whenBoot);
       await programService.clearOldProgram();
       if (this.programService !== programService) {
         return;

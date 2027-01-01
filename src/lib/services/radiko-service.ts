@@ -17,11 +17,11 @@ import {
   STATION_STREAM_XML_URL, PLAY_LIVE_QUERY, PLAY_TIME_FREE_QUERY,
   AUTH_KEY, MAX_RETRY_COUNT,
   RADIKO_APP_HEADERS
-} from '@/consts/radiko-urls';
+} from '@/consts/radiko-api';
 
 import { AREA_KANJI } from '@/consts/area-name';
 import { selectLiveEntry } from '@/logic/live-entry-selector';
-import { revCnvRadioTime } from '@/utils/radio-time';
+import { fromRadioTime } from '@/utils/radio-time';
 import { ASSETS_IMAGES_DIR } from '@/utils/plugin-paths';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
 import type { LoggerEx } from '@/utils/logger';
@@ -36,7 +36,7 @@ const xmlParser = new XMLParser({
 /** 中継を許可するプレイリストURLの保持件数。超えた分は古いものから捨てる。 */
 const MAX_ISSUED_MEDIALIST_URLS = 20;
 /**
- * {@link Radiko.play}が取得したプレイリストURL。medialist-proxyが任意のURLを中継しないよう、ここにあるものだけを許可する。
+ * {@link RadikoService.play}が取得したプレイリストURL。medialist-proxyが任意のURLを中継しないよう、ここにあるものだけを許可する。
  * プラグインの再起動をまたいで再生が続く場合があるため、インスタンスではなくモジュール単位で保持する。
  */
 const issuedMedialistUrls = new Set<string>();
@@ -45,7 +45,7 @@ const issuedMedialistUrls = new Set<string>();
  * Radiko APIとのやり取りを担うModel層。
  * 認証(auth1/auth2)・局一覧取得・ライブ配信プレイリスト解決・ffmpegによるストリーム起動を提供する。
  */
-export default class Radiko {
+export default class RadikoService {
   private token: string | null = null;
   private areaId: string | null = null;
   private cookieJar: CookieJar = new tough.CookieJar();
@@ -228,13 +228,13 @@ export default class Radiko {
 
   /**
    * 全国局データ(`STATION_FULL_URL`)と全47エリアの局リスト(`STATION_AREA_URL`)を取得・突合し、
-   * ログイン中またはエリア内から視聴可能な局のみを{@link Radiko.stations}へ格納する。
+   * ログイン中またはエリア内から視聴可能な局のみを{@link RadikoService.stations}へ格納する。
    * 途中で失敗した場合に既存の局一覧を失わないよう、完成してから差し替える。
    */
   private async getStations(): Promise<void> {
     this.logger.info('RDK_I011');
-    const stations: Radiko['stations'] = new Map();
-    const areaData: Radiko['areaData'] = new Map();
+    const stations: RadikoService['stations'] = new Map();
+    const areaData: RadikoService['areaData'] = new Map();
 
     // 1. フル局データを取得・パース
     const fullRes = await httpClient.get(STATION_FULL_URL);
@@ -256,16 +256,16 @@ export default class Radiko {
         timefree: s.timefree,
         banner: s.banner,
         area_id: s.area_id,
-        logo_url: Radiko.#pickLogoUrl(s.logo),
+        logo_url: RadikoService.#pickLogoUrl(s.logo),
       })),
     }));
 
     // 2. 並列数制限付きで47エリア分の取得を並列化
     const limit = pLimit(5);
-    const areaIDs = Array.from({ length: 47 }, (_, i) => `JP${i + 1}`);
+    const areaIds = Array.from({ length: 47 }, (_, i) => `JP${i + 1}`);
 
     await Promise.all(
-      areaIDs.map((areaId) =>
+      areaIds.map((areaId) =>
         limit(async () => {
           try {
             const res = await httpClient.get(format(STATION_AREA_URL, areaId));
@@ -286,11 +286,11 @@ export default class Radiko {
       )
     );
 
-    let currentAreaID = this.areaId;
-    if (currentAreaID === null) {
-      currentAreaID = '';
+    let currentAreaId = this.areaId;
+    if (currentAreaId === null) {
+      currentAreaId = '';
     }
-    let allowedStations = areaData.get(currentAreaID)?.stations.map(String);
+    let allowedStations = areaData.get(currentAreaId)?.stations.map(String);
     if (allowedStations === undefined) {
       allowedStations = [];
     }
@@ -595,7 +595,7 @@ export default class Radiko {
   /**
    * 局ごとのstream XML(`STATION_STREAM_XML_URL`)からタイムフリー配信用`playlist_create_url`を選び、
    * lsidと再生区間(`start_at`/`ft`/`end_at`/`to`)を付与したURLを組み立てる。
-   * Radiko APIには実時刻表記が必要なため、ラジオ時間(24-29時表記)は{@link revCnvRadioTime}で実時刻に戻す。
+   * Radiko APIには実時刻表記が必要なため、ラジオ時間(24-29時表記)は{@link fromRadioTime}で実時刻に戻す。
    * @param station 局ID。
    * @param query 番組の放送区間。
    * @param resumeSeek 指定すると、Radiko側のタイムフリー再生をこの実時刻(`'yyyyMMddHHmmss'`)から開始する`seek`パラメータを付与する。
@@ -614,8 +614,8 @@ export default class Radiko {
       }
 
       const lsid = randomBytes(16).toString('hex');
-      const ft = revCnvRadioTime(query.ft);
-      const to = revCnvRadioTime(query.to);
+      const ft = fromRadioTime(query.ft);
+      const to = fromRadioTime(query.to);
       let playlistUrl = createUrl + format(PLAY_TIME_FREE_QUERY, station, ft, ft, to, to, lsid);
       if (resumeSeek !== undefined) {
         playlistUrl += `&seek=${resumeSeek}`;
