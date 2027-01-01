@@ -9,7 +9,7 @@ import type { RadikoProgramData } from '@/models/radiko-program-model';
 import type { RadikoXMLData } from '@/models/radiko-xml-station-model';
 import type { StationInfo } from '@/models/station-model';
 
-import { getCurrentDate, getCurrentRadioTime, getCurrentRadioDate, cnvRadioTime, parseRadioTime, addDaysToDateOnly, toMinutePrecision } from '@/utils/radio-time';
+import { getBroadcastDate, getCurrentRadioTime, getCurrentRadioDate, cnvRadioTime, parseRadioTime, addDaysToDateOnly, toMinutePrecision } from '@/utils/radio-time';
 import { toArray } from '@/utils/xml';
 import { isStationRelevantForArea, isDuplicateAreaFreeStation } from '@/logic/station-filter';
 import type { LoggerEx } from '@/utils/logger';
@@ -107,17 +107,39 @@ export default class RdkProg {
   }
 
   /**
-   * 番組データを1件DBへ挿入する。重複挿入(`uniqueViolated`)はエラーログを出さず無視する。
-   * @param prog 挿入する番組データ。
+   * 番組データを1件DBへ保存する。同じ`id`の番組があれば、変更(放送時間の延長やタイトルの差し替え)を反映する。
+   * @param prog 保存する番組データ。
    */
   async putProgram(prog: RadikoProgramData): Promise<void> {
     try {
-      await this.db.insert(prog);
+      await this.db.update({ id: prog.id }, prog, { upsert: true });
     } catch (error: any) {
-      if (error?.errorType !== 'uniqueViolated') {
-        this.logger.error('PRG_E004', error);
-      }
+      this.logger.error('PRG_E004', error);
     }
+  }
+
+  /**
+   * 取得した1局・1日分の番組表をDBへ反映する。放送時刻の変更などで番組表から無くなった番組は削除する
+   * (残しておくと、変更後の番組と放送時間が重なって古い方が表示されることがあるため)。
+   * @param station 局ID。
+   * @param date 対象のラジオ日付(`'yyyyMMdd'`)。
+   * @param programs その日の全番組。
+   */
+  private async replaceDailyPrograms(station: string, date: string, programs: RadikoProgramData[]): Promise<void> {
+    for (const program of programs) {
+      await this.putProgram(program);
+    }
+    try {
+      await this.db.remove({
+        station,
+        ft: { $gte: date + '000000', $lt: addDaysToDateOnly(date, 1) + '000000' },
+        id: { $nin: programs.map((program) => program.id) },
+      }, { multi: true });
+    } catch (error: any) {
+      this.logger.error('PRG_E005', error);
+    }
+    // 直前の検索結果のキャッシュにも変更を反映させる
+    this.lastTime = '';
   }
 
   /**
@@ -142,14 +164,14 @@ export default class RdkProg {
    * @param whenBoot trueの場合は起動時取得としてラジオ時間(`getCurrentRadioDate`)基準の日付を使う。
    */
   async updatePrograms(areaIdArray: Array<string>, stationsMap: Map<string, StationInfo> , whenBoot: boolean): Promise<void> {
-    // boot時はラジオ時間で，cron時は実時間で取得
+    // boot時は配信遅延込みのラジオ日付で，cron時(05:00ちょうどを含む)は遅延を含めない放送日で取得
     let currentDate: string;
     let bootOrCron: string;
     if (whenBoot === true) {
       currentDate = getCurrentRadioDate();
       bootOrCron = 'boot';
     } else {
-      currentDate = getCurrentDate();
+      currentDate = getBroadcastDate();
       bootOrCron = 'cron';
     }
     this.logger.info('PRG_I001', bootOrCron, currentDate);
@@ -194,6 +216,7 @@ export default class RdkProg {
 
             const progs = toArray(progRaw);
             const today = parseRadioTime(progs[0]['@ft']).date;
+            const programs: RadikoProgramData[] = [];
             for (const prog of progs) {
               let pfm = prog['pfm'];
               if (pfm === undefined) {
@@ -203,8 +226,8 @@ export default class RdkProg {
               const program: RadikoProgramData = {
                 // FM802対策
                 station: String(stationId),
-                // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始時刻(HHmm)を付加して一意にする)
-                id: stationId + prog['@id'] + ft.slice(8, 12),
+                // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始日時(yyyyMMddHHmm)を付加して一意にする)
+                id: stationId + prog['@id'] + ft.slice(0, 12),
                 ft,
                 tt: cnvRadioTime(prog['@to'], today),
                 title: prog['title'],
@@ -212,8 +235,9 @@ export default class RdkProg {
                 img: prog['img'],
                 info: prog['info'] ?? '',
               };
-              await this.putProgram(program);
+              programs.push(program);
             }
+            await this.replaceDailyPrograms(stationId, today, programs);
           }
         } catch (error: any) {
           this.logger.error('PRG_E006', areaId, error);
@@ -268,6 +292,7 @@ export default class RdkProg {
             continue;
           }
           const today = parseRadioTime(progs[0]['@ft']).date;
+          const dailyPrograms: RadikoProgramData[] = [];
           for (const prog of progs) {
             let pfm = prog['pfm'];
             if (pfm === undefined) {
@@ -276,8 +301,8 @@ export default class RdkProg {
             const ft = cnvRadioTime(prog['@ft'], today);
             const program: RadikoProgramData = {
               station: String(stationId),
-              // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始時刻(HHmm)を付加して一意にする)
-              id: stationId + prog['@id'] + ft.slice(8, 12),
+              // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始日時(yyyyMMddHHmm)を付加して一意にする)
+              id: stationId + prog['@id'] + ft.slice(0, 12),
               ft,
               tt: cnvRadioTime(prog['@to'], today),
               title: prog['title'],
@@ -285,9 +310,10 @@ export default class RdkProg {
               img: prog['img'],
               info: prog['info'] ?? '',
             };
-            programs.push(program);
-            await this.putProgram(program);
+            dailyPrograms.push(program);
           }
+          await this.replaceDailyPrograms(stationId, today, dailyPrograms);
+          programs.push(...dailyPrograms);
         }
       }
     } catch (error: any) {

@@ -65,7 +65,7 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({
       station: 'TBS',
-      id: 'TBS12340500',
+      id: 'TBS1234202606010500',
       ft: '20260601050000',
       tt: '20260601060000',
       title: '朝の番組',
@@ -108,9 +108,9 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
 
     const result = await prog.getStationProgramsForDate('TBS', '20260601');
 
-    // 同一@idでも放送開始時刻(HHmm)が異なるためidが別々になり、どちらも破棄されずに登録される
+    // 同一@idでも放送開始日時が異なるためidが別々になり、どちらも破棄されずに登録される
     expect(result).toHaveLength(2);
-    expect(result.map((p) => p.id).sort()).toEqual(['TBS99990100', 'TBS99990200']);
+    expect(result.map((p) => p.id).sort()).toEqual(['TBS9999202606010100', 'TBS9999202606010200']);
     expect(errorSpy).not.toHaveBeenCalledWith('PRG_E004', expect.anything());
   });
 
@@ -137,5 +137,31 @@ describe('RdkProg (30日表示期間で週次APIの範囲外の日付を補う�
 
     expect(mockGet).not.toHaveBeenCalled();
     expect(result.map((p) => p.title)).toEqual(['範囲内']);
+  });
+
+  it('再取得すると、延長・差し替え・時刻変更された番組がDBに反映される(他の日の番組は残る)', async () => {
+    const respond = (progs: Parameters<typeof dailyStationXmlMulti>[0]): void => {
+      mockGet.mockResolvedValue({ body: dailyStationXmlMulti(progs), headers: {}, statusCode: 200 });
+    };
+    const prog = new RdkProg(new LoggerEx(console as unknown as Console));
+    respond([{ id: '1', ft: '20260619180000', to: '20260619210000', title: '前日' }]);
+    await prog.getStationProgramsForDate('TBS', '20260619');
+    respond([
+      { id: '1', ft: '20260620180000', to: '20260620210000', title: '野球' },
+      { id: '2', ft: '20260620210000', to: '20260620220000', title: '夜の番組' },
+    ]);
+    await prog.getStationProgramsForDate('TBS', '20260620');
+    respond([
+      { id: '1', ft: '20260620180000', to: '20260620213000', title: '野球(延長)' },
+      { id: '2', ft: '20260620213000', to: '20260620220000', title: '夜の番組' },
+    ]);
+    await prog.getStationProgramsForDate('TBS', '20260620');
+
+    const result = await prog.findProgramsInRange('TBS', '20260619', '20260620');
+    expect(result.sort((a, b) => (a.ft < b.ft ? -1 : 1)).map((p) => [p.ft, p.tt, p.title])).toEqual([
+      ['20260619180000', '20260619210000', '前日'],
+      ['20260620180000', '20260620213000', '野球(延長)'],
+      ['20260620213000', '20260620220000', '夜の番組'],
+    ]);
   });
 });

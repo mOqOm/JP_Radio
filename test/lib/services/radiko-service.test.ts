@@ -1,12 +1,15 @@
 import Radiko from '@/services/radiko-service';
-import { httpClient } from '@/utils/http-client';
+import { AUTH1_URL, AUTH2_URL, CHECK_URL } from '@/consts/radiko-urls';
+import { httpClient, HttpError } from '@/utils/http-client';
 import { LoggerEx } from '@/utils/logger';
 
 jest.mock('@/utils/http-client', () => ({
-  httpClient: { get: jest.fn() },
+  ...jest.requireActual('@/utils/http-client'),
+  httpClient: { get: jest.fn(), post: jest.fn() },
 }));
 
 const mockGet = httpClient.get as jest.Mock;
+const mockPost = httpClient.post as jest.Mock;
 
 /**
  * `STATION_FULL_URL`(region/full.xml)相当のレスポンス。
@@ -90,5 +93,121 @@ describe('Radiko.getStations (GitHub issue #21: FM802が表示されない)', ()
     // フル局データ側の'FM802'表記は、エリア別フィード側の'802'表記に合わせて正規化される
     expect(radiko.stations.has('802')).toBe(true);
     expect(radiko.stations.has('FM802')).toBe(false);
+    // XMLの<areafree>0</areafree>は数値になるが、局情報では文字列で保持する
+    expect(radiko.stations.get('802')?.areaFree).toBe('0');
+  });
+});
+
+describe('Radiko.init (通信失敗時の続行・やり直し)', () => {
+  const acct = { mail: 'a@example.com', pass: 'pass' };
+  /** 取得に失敗させるURL(部分一致)。 */
+  let failingUrls: string[];
+  /** ログイン確認の応答。 */
+  let checkLogin: () => Promise<any>;
+  let radiko: Radiko;
+
+  const notLoggedIn = async (): Promise<never> => {
+    throw new HttpError('Response code 400', 400);
+  };
+  const loggedIn = async (): Promise<any> => ({ body: { member_type: { type: 'areafree' } }, headers: {}, statusCode: 200 });
+  const countGet = (url: string): number => mockGet.mock.calls.filter(([calledUrl]) => calledUrl === url).length;
+
+  beforeEach(() => {
+    failingUrls = [];
+    checkLogin = notLoggedIn;
+    mockPost.mockReset();
+    mockPost.mockResolvedValue({ body: '', headers: {}, statusCode: 200 });
+    mockGet.mockReset();
+    mockGet.mockImplementation(async (url: string) => {
+      if (failingUrls.some((failingUrl) => url.includes(failingUrl)) === true) {
+        throw new Error('fetch failed');
+      }
+      if (url === CHECK_URL) {
+        return checkLogin();
+      }
+      if (url === AUTH1_URL) {
+        return { body: '', headers: { 'x-radiko-authtoken': 'token', 'x-radiko-keyoffset': '0', 'x-radiko-keylength': '8' }, statusCode: 200 };
+      }
+      if (url === AUTH2_URL) {
+        return { body: 'JP13,東京都,tokyo Japan', headers: {}, statusCode: 200 };
+      }
+      if (url.includes('region/full.xml') === true) {
+        return { body: FULL_STATIONS_XML, headers: {}, statusCode: 200 };
+      }
+      if (url.includes('/list/JP13.xml') === true) {
+        return { body: areaStationsXml('TOKYO', ['TBS', 'QRR']), headers: {}, statusCode: 200 };
+      }
+      return { body: areaStationsXml('DUMMY', ['DUMMY1', 'DUMMY2']), headers: {}, statusCode: 200 };
+    });
+    radiko = new Radiko(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Console), 9000);
+  });
+
+  it('自エリア以外の取得に失敗しても、取れたエリアで続行する', async () => {
+    failingUrls = ['/list/JP1.xml', '/list/JP27.xml'];
+    await radiko.init();
+    expect([...radiko.stations.keys()]).toEqual(['TBS', 'QRR']);
+    expect(radiko.areaData.size).toBe(45);
+  });
+
+  it('未ログインで自エリアの取得に失敗したら例外になり、呼び直すと局一覧を取得し直す', async () => {
+    failingUrls = ['/list/JP13.xml'];
+    await expect(radiko.init()).rejects.toThrow('fetch failed');
+    expect(radiko.stations.size).toBe(0);
+
+    failingUrls = [];
+    await radiko.init();
+    expect([...radiko.stations.keys()]).toEqual(['TBS', 'QRR']);
+
+    // 取得済みなら呼び直しても再取得しない
+    await radiko.init();
+    expect(countGet(AUTH1_URL)).toBe(2);
+  });
+
+  it('ログイン済みなら自エリアの取得に失敗しても全局を表示できるため続行する', async () => {
+    checkLogin = loggedIn;
+    failingUrls = ['/list/JP13.xml'];
+    await radiko.init(acct);
+    expect([...radiko.stations.keys()]).toEqual(['TBS', 'QRR', '802', 'MBS']);
+  });
+
+  it.each(['region/full.xml', '/list/JP13.xml'])('再取得が途中(%s)で失敗しても既存の局一覧を保持する', async (failingUrl) => {
+    await radiko.init();
+    const { stations, areaData, stationData } = radiko;
+
+    failingUrls = [failingUrl];
+    await expect(radiko.init(null, true)).rejects.toThrow('fetch failed');
+    expect(radiko.stations).toBe(stations);
+    expect(radiko.stations.size).toBe(2);
+    expect(radiko.areaData).toBe(areaData);
+    expect(radiko.stationData).toBe(stationData);
+  });
+
+  it('通信失敗でログインできなかった場合は、呼び直した時にログインもやり直す', async () => {
+    failingUrls = ['http'];
+    mockPost.mockRejectedValueOnce(new Error('fetch failed'));
+    await expect(radiko.init(acct)).rejects.toThrow('fetch failed');
+
+    failingUrls = [];
+    mockPost.mockImplementationOnce(async () => {
+      checkLogin = loggedIn;
+      return { body: '', headers: {}, statusCode: 200 };
+    });
+    await radiko.init(acct);
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(await radiko.getMyAreaId()).toBe('JP13/areafree');
+  });
+
+  it.each([
+    ['ログインAPIが4xxを返す', async (): Promise<never> => { throw new HttpError('Response code 401', 401); }],
+    ['ログイン後も未ログインのまま', async (): Promise<any> => ({ body: '', headers: {}, statusCode: 200 })],
+  ])('アカウントを拒否された場合(%s)は、呼び直してもログインを繰り返さない', async (_label, post) => {
+    mockPost.mockImplementation(post);
+    failingUrls = ['region/full.xml'];
+    await expect(radiko.init(acct)).rejects.toThrow('fetch failed');
+    await expect(radiko.init(acct)).rejects.toThrow('fetch failed');
+    failingUrls = [];
+    await radiko.init(acct);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect([...radiko.stations.keys()]).toEqual(['TBS', 'QRR']);
   });
 });

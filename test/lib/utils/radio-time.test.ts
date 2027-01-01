@@ -1,5 +1,5 @@
 import {
-  getCurrentDate,
+  getBroadcastDate,
   getCurrentRadioTime,
   getCurrentRadioDate,
   parseRadioTime,
@@ -108,8 +108,14 @@ describe('isWithinTimeFreeWindow', () => {
 });
 
 describe('現在時刻系(形式のみ確認)', () => {
-  it('getCurrentDate: yyyyMMdd形式(8桁の数字)を返す', () => {
-    expect(getCurrentDate()).toMatch(/^\d{8}$/);
+  it.each([
+    ['2026-08-01T01:00:00+09:00', '20260731'],
+    ['2026-08-01T04:59:59+09:00', '20260731'],
+    ['2026-08-01T05:00:00+09:00', '20260801'],
+  ])('getBroadcastDate: %sの放送日は%s', (now, expected) => {
+    const spy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(now));
+    expect(getBroadcastDate()).toBe(expected);
+    spy.mockRestore();
   });
 
   it('getCurrentRadioTime: yyyyMMddHHmmss形式(14桁の数字)を返す', () => {

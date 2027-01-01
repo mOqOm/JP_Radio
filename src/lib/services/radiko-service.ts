@@ -33,6 +33,14 @@ const xmlParser = new XMLParser({
   allowBooleanAttributes: true,
 });
 
+/** 中継を許可するプレイリストURLの保持件数。超えた分は古いものから捨てる。 */
+const MAX_ISSUED_MEDIALIST_URLS = 20;
+/**
+ * {@link Radiko.play}が取得したプレイリストURL。medialist-proxyが任意のURLを中継しないよう、ここにあるものだけを許可する。
+ * プラグインの再起動をまたいで再生が続く場合があるため、インスタンスではなくモジュール単位で保持する。
+ */
+const issuedMedialistUrls = new Set<string>();
+
 /**
  * Radiko APIとのやり取りを担うModel層。
  * 認証(auth1/auth2)・局一覧取得・ライブ配信プレイリスト解決・ffmpegによるストリーム起動を提供する。
@@ -42,6 +50,8 @@ export default class Radiko {
   private areaId: string | null = null;
   private cookieJar: CookieJar = new tough.CookieJar();
   private loginState: LoginState | null = null;
+  /** サーバーにログインを拒否された(アカウント誤り等)かどうか。trueなら{@link init}を呼び直してもログインを再試行しない。 */
+  private loginRejected = false;
 
   public stations: Map<string, StationInfo> = new Map();
   public stationData: RegionData[] = [];
@@ -55,17 +65,19 @@ export default class Radiko {
 
   /**
    * プレミアム会員としてのログイン(指定時)と、エリア判定トークンの取得・局一覧の取得を行う。
-   * @param acct 指定するとRadikoプレミアム会員としてログインを試みる。
+   * 通信失敗等で例外になった場合は、そのまま呼び直せば未完了の処理だけをやり直す
+   * (ログイン済み、またはログインを拒否された後は、ログインを繰り返さない)。
+   * @param loginAccount 指定するとRadikoプレミアム会員としてログインを試みる。
    * @param forceGetStations trueの場合、エリアIDが既に取得済みでも局一覧を再取得する。
    */
-  async init(acct: LoginAccount | null = null, forceGetStations = false): Promise<void> {
-    if (acct !== null) {
+  async init(loginAccount: LoginAccount | null = null, forceGetStations = false): Promise<void> {
+    if (loginAccount !== null && this.loginState === null && this.loginRejected === false) {
       this.logger.info('RDK_I001');
       try {
         let loginOK = await this.checkLogin();
         if (loginOK === null) {
-          this.cookieJar = await this.login(acct);
-          loginOK = await this.checkLogin();
+          this.cookieJar = await this.login(loginAccount);
+          loginOK = await this.checkLogin(true);
         }
         this.loginState = loginOK;
       } catch (error: any) {
@@ -74,10 +86,14 @@ export default class Radiko {
         // 未ログイン状態として処理を継続する。
         this.logger.error('RDK_E011', error);
         this.loginState = null;
+        if (error?.statusCode >= 400 && error.statusCode < 500) {
+          this.loginRejected = true;
+        }
       }
     }
 
-    if (forceGetStations === true || this.areaId === null) {
+    // areaIdは局一覧の取得前に確定するため、局一覧だけ取得に失敗した後の呼び直しも対象に含める
+    if (forceGetStations === true || this.areaId === null || this.stationData.length === 0) {
       const [token, areaId] = await this.getToken();
       this.token = token;
       this.areaId = areaId;
@@ -100,15 +116,15 @@ export default class Radiko {
 
   /**
    * メールアドレス/パスワードでRadikoにログインし、認証済みCookieJarを返す。
-   * @param acct ログインに使うアカウント情報。
+   * @param loginAccount ログインに使うアカウント情報。
    */
-  private async login(acct: LoginAccount): Promise<CookieJar> {
+  private async login(loginAccount: LoginAccount): Promise<CookieJar> {
     this.logger.info('RDK_I002');
     const jar = new tough.CookieJar();
     try {
       await httpClient.post(LOGIN_URL, {
         cookieJar: jar,
-        form: { mail: acct.mail, pass: acct.pass },
+        form: { mail: loginAccount.mail, pass: loginAccount.pass },
       });
       return jar;
     } catch (error: any) {
@@ -122,8 +138,9 @@ export default class Radiko {
 
   /**
    * 現在のCookieJarでログイン状態(会員種別)を確認する。未ログイン/失敗時はnullを返す。
+   * @param afterLogin ログイン処理の直後ならtrue。それでも未ログインならアカウントを拒否されたとみなす。
    */
-  private async checkLogin(): Promise<LoginState | null> {
+  private async checkLogin(afterLogin = false): Promise<LoginState | null> {
     this.logger.info('RDK_I003');
     try {
       const response = await httpClient.get(CHECK_URL, {
@@ -140,6 +157,9 @@ export default class Radiko {
 
       if (statusCode === 400) {
         this.logger.info('RDK_I005');
+        if (afterLogin === true) {
+          this.loginRejected = true;
+        }
         return null;
       }
 
@@ -209,11 +229,12 @@ export default class Radiko {
   /**
    * 全国局データ(`STATION_FULL_URL`)と全47エリアの局リスト(`STATION_AREA_URL`)を取得・突合し、
    * ログイン中またはエリア内から視聴可能な局のみを{@link Radiko.stations}へ格納する。
+   * 途中で失敗した場合に既存の局一覧を失わないよう、完成してから差し替える。
    */
   private async getStations(): Promise<void> {
     this.logger.info('RDK_I011');
-    this.stations = new Map();
-    this.areaData = new Map();
+    const stations: Radiko['stations'] = new Map();
+    const areaData: Radiko['areaData'] = new Map();
 
     // 1. フル局データを取得・パース
     const fullRes = await httpClient.get(STATION_FULL_URL);
@@ -246,18 +267,25 @@ export default class Radiko {
     await Promise.all(
       areaIDs.map((areaId) =>
         limit(async () => {
-          const res = await httpClient.get(format(STATION_AREA_URL, areaId));
-          const parsed = xmlParser.parse(res.body);
-          const stations = parsed.stations.station.map((s: any) => s.id);
-          this.areaData.set(areaId, {
-            areaName: parsed.stations['@area_name'],
-            stations,
-          });
+          try {
+            const res = await httpClient.get(format(STATION_AREA_URL, areaId));
+            const parsed = xmlParser.parse(res.body);
+            areaData.set(areaId, {
+              areaName: parsed.stations['@area_name'],
+              stations: parsed.stations.station.map((s: any) => s.id),
+            });
+          } catch (error: any) {
+            // 未ログインでは自エリアの局しか表示できず局一覧が空になるため、全体の失敗として扱う。
+            // それ以外は1エリアの失敗で全局が使えなくなるのを避け、取れたエリアだけで続行する。
+            if (areaId === this.areaId && this.loginState === null) {
+              throw error;
+            }
+            this.logger.error('RCT_E004', `${areaId} (station list)`, error);
+          }
         })
       )
     );
 
-    const areaData = this.areaData;
     let currentAreaID = this.areaId;
     if (currentAreaID === null) {
       currentAreaID = '';
@@ -301,11 +329,12 @@ export default class Radiko {
             // 'TBS RADIO'
             asciiName: station.ascii_name,
             // '1'
-            areaFree: station.areafree,
+            // XMLパーサーが数値に変換するため、判定側(station-filter.ts)に合わせて文字列に戻す
+            areaFree: String(station.areafree ?? ''),
             // キャッシュ完了までの仮値(バナーで代用)
             logoUrl: station.banner,
           };
-          this.stations.set(id, stationInfo);
+          stations.set(id, stationInfo);
 
           const remoteLogoUrl = station.logo_url || station.banner;
           logoCacheTasks.push(
@@ -317,9 +346,12 @@ export default class Radiko {
       }
     }
 
-    await Promise.all(logoCacheTasks);
-
+    // ロゴのキャッシュは時間がかかるため、完了を待たずに(logoUrlは仮値のまま)局一覧を使えるようにする
+    this.stations = stations;
+    this.areaData = areaData;
     this.stationData = regionData;
+
+    await Promise.all(logoCacheTasks);
   }
 
   /**
@@ -462,6 +494,14 @@ export default class Radiko {
       return null;
     }
 
+    // 再利用時も最新扱いになるよう、いったん消してから末尾に追加する
+    issuedMedialistUrls.delete(m3u8);
+    issuedMedialistUrls.add(m3u8);
+    if (issuedMedialistUrls.size > MAX_ISSUED_MEDIALIST_URLS) {
+      const [oldestUrl] = issuedMedialistUrls;
+      issuedMedialistUrls.delete(oldestUrl);
+    }
+
     // medialist/m3u8の取得にはAuthTokenだけでなくRadikoアプリ識別ヘッダー一式が必要
     const streamHeaders = [
       `X-Radiko-Authtoken:${this.token}`,
@@ -510,10 +550,13 @@ export default class Radiko {
   /**
    * ffmpegのHLSデマルチプレクサはプレイリストのreload時に-headersを引き継がないため、
    * ローカルプロキシ経由でこのメソッドを都度呼び出し、正しいRadikoヘッダーを付けて中継する。
-   * @param upstreamUrl 中継先のRadiko側プレイリストURL。
+   * @param upstreamUrl 中継先のRadiko側プレイリストURL。{@link play}が取得したもの以外は例外にする。
    * @param token 付与する`X-Radiko-AuthToken`。
    */
   async fetchMedialist(upstreamUrl: string, token: string): Promise<{ contentType: string; body: Buffer }> {
+    if (issuedMedialistUrls.has(upstreamUrl) === false) {
+      throw new Error('medialist URL not issued by this plugin');
+    }
     const res = await httpClient.get(upstreamUrl, {
       headers: { 'X-Radiko-AuthToken': token, ...RADIKO_APP_HEADERS },
       responseType: 'buffer',

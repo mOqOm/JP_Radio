@@ -454,8 +454,8 @@ class ControllerJpRadio {
       const radikoUser = this.config.get('radikoUser');
       const radikoPass = this.config.get('radikoPass');
       const servicePort = this.config.get('servicePort');
-      const browseMode1 = this.config.get('browseMode1');
-      const browseMode2 = this.config.get('browseMode2');
+      const liveBrowseMode = this.config.get('browseMode1');
+      const timeFreeBrowseMode = this.config.get('browseMode2');
       const radikoAreaIdArray = this.getRadikoAreaIdArray();
       const tempo = this.getConfigNumber('tempo', 1);
       const programPeriodFrom = this.getConfigNumber('programPeriodFrom', 7);
@@ -469,7 +469,7 @@ class ControllerJpRadio {
 
       this.appRadio = new JpRadio(
         servicePort, this.logger, account, this.commandRouter, this.serviceName,
-        browseMode1, browseMode2, radikoAreaIdArray, tempo,
+        liveBrowseMode, timeFreeBrowseMode, radikoAreaIdArray, tempo,
         programPeriodFrom, programPeriodTo, timeFormat, albumartType,
       );
     } catch (error: any) {
@@ -807,8 +807,9 @@ class ControllerJpRadio {
         if (parseRadioTime(ft).date > farFutureCutoffDate) {
           // 7日以上先の番組は再生/キュー/お気に入りボタンを全て非表示
           modalMessage.buttons.splice(0, 3);
-        } else if (getProgramTimeStatus(ft, to, currentRadioTime) !== 'past') {
-          // 配信前・放送中(追っかけ再生になる)は再生/キューボタンのみ非表示
+        } else if (getProgramTimeStatus(ft, to, currentRadioTime) === 'future') {
+          // 配信前(まだ放送されていない)の場合のみ再生/キューボタンを非表示。
+          // 放送中(追っかけ再生)は動作確認済みのため、放送中・放送終了後はどちらも再生可能として扱う。
           modalMessage.buttons.splice(0, 2);
         }
       }
@@ -845,8 +846,8 @@ class ControllerJpRadio {
 
   /**
    * キューのトラック選択時に呼ばれ、mpdのキューをクリアして再生対象のURIを追加・再生する。
-   * タイムフリーの`?ft=&to=`が不正、または番組が配信前/放送中(追っかけ再生は不安定なため)の場合は、
-   * ライブ再生のURIにフォールバックしてトースト通知する。
+   * タイムフリーの`?ft=&to=`が不正、または番組が配信前の場合は、ライブ再生のURIにフォールバックしてトースト通知する。
+   * 放送中の番組は`?ft=&to=`付きのままmpdに渡し、番組の頭から追っかけ再生する。
    * @param track 再生キュー内のトラック情報(`uri`を含む)。
    */
   async clearAddPlayTrack(track: any): Promise<any> {
@@ -868,10 +869,6 @@ class ControllerJpRadio {
           if (status === 'future') {
             this.logger.warn('IDX_W002', uri);
             this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('WARNING_SWITCH_LIVE_FUTURE'));
-            uri = liveUri;
-          } else if (status === 'live') {
-            this.logger.warn('IDX_W003', uri);
-            this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('WARNING_SWITCH_LIVE_CATCHUP'));
             uri = liveUri;
           }
         }
@@ -914,7 +911,7 @@ class ControllerJpRadio {
         if (timepos < currentSeekMsec && stationId !== undefined) {
           const program = await this.appRadio?.getCurrentProgramWindow(stationId);
           if (program !== null && program !== undefined) {
-            // 旧セッションのclose待ち(task2.stop()は onStop コールバック経由)だと、その間に
+            // 旧セッションのclose待ち(liveStateUpdateTask.stop()は onStop コールバック経由)だと、その間に
             // ライブ用cronが1回発火して新セッションのduration/曲情報を上書きすることがあるため、
             // 切替と同時に即座に止める
             this.appRadio?.stopLiveTracking();

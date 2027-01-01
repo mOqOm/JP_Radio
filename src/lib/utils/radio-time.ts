@@ -110,10 +110,11 @@ export function getRadioDelay(): number {
 const RADIO_DAY_START_MSEC = 5 * 3600 * 1000;
 
 /**
- * 実時間の今日の日付を`yyyyMMdd`形式で返す。
+ * 現在の放送日(05:00切り替わり)を`yyyyMMdd`形式で返す。{@link getCurrentRadioDate}と違い配信遅延を
+ * 差し引かないため、05:00ちょうどに動く番組表の定期更新でも新しい放送日を返す。
  */
-export function getCurrentDate(): string {
-  return formatFields(fieldsFromDate(new Date(Date.now() + JST_OFFSET_MSEC)), 'yyyyMMdd');
+export function getBroadcastDate(): string {
+  return formatFields(fieldsFromDate(new Date(Date.now() - RADIO_DAY_START_MSEC + JST_OFFSET_MSEC)), 'yyyyMMdd');
 }
 
 /**

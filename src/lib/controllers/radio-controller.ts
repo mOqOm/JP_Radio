@@ -6,12 +6,13 @@ import StreamSession from '@/services/stream-session-service';
 import type { BrowseItem, BrowseList, BrowseResult } from '@/models/browse-result-model';
 import type { StationInfo } from '@/models/station-model';
 import type { LoginAccount } from '@/models/auth-model';
+import type { RadikoProgramData } from '@/models/radiko-program-model';
 import type { TrackMeta } from '@/models/track-meta-model';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
 import type { ProgInfoData } from '@/models/prog-info-model';
 
 import {
-  getRadioDelay, getCurrentRadioTime, getCurrentDate, formatTimeString, formatHourMinute, getTimeSpan,
+  getRadioDelay, getCurrentRadioTime, getCurrentRadioDate, formatTimeString, formatHourMinute, getTimeSpan,
   revCnvRadioTime, addSecondsToTimeString, parseRadioTime, getProgramTimeStatus, formatDateOnly, addDaysToDateOnly,
   formatRadioTimeRange, formatRadioTimeRangeTimeOnly,
 } from '@/utils/radio-time';
@@ -20,6 +21,13 @@ import { NATIONWIDE_AREA_ID } from '@/consts/area-name';
 import { messageCatalog } from '@/utils/message-catalog';
 import type { LoggerEx } from '@/utils/logger';
 
+/** 起動時の初期化に失敗した際の再試行間隔(msec)。初回の値から倍々に延ばし、上限に達したら以降はその間隔で続ける。 */
+const INIT_RETRY_BASE_MSEC = 5 * 1000;
+const INIT_RETRY_MAX_MSEC = 5 * 60 * 1000;
+/** 再生開始から曲情報をVolumioへ反映するまでの待ち時間(msec)。 */
+const FIRST_STATE_PUSH_DELAY_MSEC = 3000;
+/** タイムフリーの前回位置が番組の終わりからこの秒数以内なら、聴き終えたとみなして次回は先頭から再生する。 */
+const RESUME_END_MARGIN_SEC = 30;
 
 /**
  * RadikoストリーミングのためのExpress HTTPサーバ兼コントローラ。
@@ -29,28 +37,30 @@ import type { LoggerEx } from '@/utils/logger';
 export default class JpRadio {
   private readonly app: Application;
   private server: ReturnType<Application['listen']> | null = null;
-  private readonly task1: ReturnType<typeof cron.schedule>;
-  private readonly task2: ReturnType<typeof cron.schedule>;
+  private readonly programUpdateTask: ReturnType<typeof cron.schedule>;
+  private readonly liveStateUpdateTask: ReturnType<typeof cron.schedule>;
   private readonly port: number;
   private readonly logger: LoggerEx;
-  private readonly acct: LoginAccount | null;
+  private readonly loginAccount: LoginAccount | null;
   private readonly commandRouter: any;
-  private prg: RdkProg | null = null;
-  private rdk: Radiko | null = null;
-  private station: string = '';
-  private task2Cnt: number = 0;
+  private programService: RdkProg | null = null;
+  private radikoService: Radiko | null = null;
+  private currentStationId: string = '';
+  private liveStateRefreshCountdown: number = 0;
   /**
-   * ライブ再生の直近の再生位置(msec)。Volumioの`stateMachine`側は`consumeUpdateService('mpd')`により
+   * ライブ再生中として最後に反映した番組(局・開始時刻・長さ)。Volumioの`stateMachine`側は`consumeUpdateService('mpd')`により
    * mpd自身の生ストリームポーリングで不定期に上書きされ信頼できないため、`seek()`での過去/未来判定は
-   * こちら(`#pushSongState`で計算した値)を参照する(v3.1.xの`playing.lastpos`相当)。
+   * こちらから都度計算した位置({@link getLiveSeekMsec})を参照する(v3.1.xの`playing.lastpos`相当)。
+   * `startedAtMsec`は`Date.now()`基準の番組開始時刻(配信遅延込み)。
    */
-  private liveSeekMsec = 0;
+  private liveProgram: { station: string; startedAtMsec: number; durationMsec: number } | null = null;
+  private initRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly serviceName: string;
   // 以下は設定画面から再起動無しで変更を反映できるよう、あえてreadonlyにしていない
   // (詳細は末尾のupdate*系メソッド群を参照)。
-  private browseMode1: string;
-  private browseMode2: string;
+  private liveBrowseMode: string;
+  private timeFreeBrowseMode: string;
   private radikoAreaIdArray: string[];
   private tempo: number;
   /** タイムフリー番組表のページングのデフォルト範囲(過去方向、日数)。 */
@@ -65,15 +75,17 @@ export default class JpRadio {
   /** タイムフリー再生の途中再開用の進捗(局・番組・再生位置)。同じ番組を選び直した時だけ使う。 */
   private timeFreeProgress: { station: string; ft: string; to: string; positionSec: number } | null = null;
   private timeFreeProgressTimer: ReturnType<typeof setInterval> | null = null;
+  /** タイムフリーの配信を受信し終え、MPDがバッファ分を再生している段階かどうか。 */
+  private timeFreeStreamCompleted = false;
 
   /**
    * @param port `/radiko/play/...`等のURI生成に使う自身のリッスンポート番号。
    * @param logger ログ出力先。
-   * @param acct Radikoプレミアム会員としてログインする場合のアカウント情報。未指定ならログインしない。
+   * @param loginAccount Radikoプレミアム会員としてログインする場合のアカウント情報。未指定ならログインしない。
    * @param commandRouter Volumioコアのコマンドルータ。
    * @param serviceName BrowseItemの`service`に設定するサービス名。
-   * @param browseMode1 ライブ局選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
-   * @param browseMode2 タイムフリー番組選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
+   * @param liveBrowseMode ライブ局選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
+   * @param timeFreeBrowseMode タイムフリー番組選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
    * @param radikoAreaIdArray エリアフリー会員が設定画面で選択した、番組表取得対象のエリアID一覧。
    * @param tempo タイムフリー再生の速度倍率。
    * @param programPeriodFrom タイムフリー番組表のページングのデフォルト範囲(過去方向、日数)。
@@ -81,15 +93,15 @@ export default class JpRadio {
    * @param timeFormat 番組表示用の日時フォーマット。
    * @param albumartType アルバムアート取得方式。
    */
-  constructor(port = 0, logger: LoggerEx, acct: LoginAccount | null = null, commandRouter: any, serviceName: string, browseMode1 = 'type1', browseMode2 = 'type1', radikoAreaIdArray: string[] = [], tempo = 1, programPeriodFrom = 7, programPeriodTo = 7, timeFormat = 'yyyy/MM/dd HH:mm-HH:mm', albumartType = 'type3') {
+  constructor(port = 0, logger: LoggerEx, loginAccount: LoginAccount | null = null, commandRouter: any, serviceName: string, liveBrowseMode = 'type1', timeFreeBrowseMode = 'type1', radikoAreaIdArray: string[] = [], tempo = 1, programPeriodFrom = 7, programPeriodTo = 7, timeFormat = 'yyyy/MM/dd HH:mm-HH:mm', albumartType = 'type3') {
     this.app = express();
     this.port = port;
     this.logger = logger;
-    this.acct = acct;
+    this.loginAccount = loginAccount;
     this.commandRouter = commandRouter;
     this.serviceName = serviceName;
-    this.browseMode1 = browseMode1;
-    this.browseMode2 = browseMode2;
+    this.liveBrowseMode = liveBrowseMode;
+    this.timeFreeBrowseMode = timeFreeBrowseMode;
     this.radikoAreaIdArray = radikoAreaIdArray;
     this.tempo = tempo;
     this.programPeriodFrom = programPeriodFrom;
@@ -98,11 +110,11 @@ export default class JpRadio {
     this.albumartType = albumartType;
 
     // 番組表データ更新（6h間隔）
-    this.task1 = cron.schedule('0 5,11,17,23 * * *', this.#pgupdate.bind(this), {
+    this.programUpdateTask = cron.schedule('0 5,11,17,23 * * *', this.#pgupdate.bind(this), {
       scheduled: false
     });
     // 再生画面更新（60s間隔;getCurrentRadioTimeに対して1sずらし）
-    this.task2 = cron.schedule(`${(getRadioDelay() + 1) % 60} * * * * *`, this.#pushSongState.bind(this), {
+    this.liveStateUpdateTask = cron.schedule(`${(getRadioDelay() + 1) % 60} * * * * *`, this.#pushSongState.bind(this), {
       scheduled: false
     });
 
@@ -111,12 +123,12 @@ export default class JpRadio {
 
   /**
    * ブラウズ動作(ライブ/タイムフリー選択時の挙動)を再起動無しで更新する。
-   * @param browseMode1 ライブ局選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
-   * @param browseMode2 タイムフリー番組選択時の動作。
+   * @param liveBrowseMode ライブ局選択時の動作('type1'=直接再生、'type2'=番組情報モーダル)。
+   * @param timeFreeBrowseMode タイムフリー番組選択時の動作。
    */
-  updateBrowseMode(browseMode1: string, browseMode2: string): void {
-    this.browseMode1 = browseMode1;
-    this.browseMode2 = browseMode2;
+  updateBrowseMode(liveBrowseMode: string, timeFreeBrowseMode: string): void {
+    this.liveBrowseMode = liveBrowseMode;
+    this.timeFreeBrowseMode = timeFreeBrowseMode;
   }
 
   /**
@@ -165,7 +177,7 @@ export default class JpRadio {
 
     this.app.get('/radiko/all/stations', async (_req: Request, res: Response) => {
       try {
-        const data = await this.prg?.allData();
+        const data = await this.programService?.allData();
         // 自動で JSON に変換
         res.json(data);
       } catch (error: any) {
@@ -177,7 +189,7 @@ export default class JpRadio {
     // ffmpegのHLSデマルチプレクサはプレイリストのreload時に-headersを引き継がないため、
     // プレイリスト取得はここを経由させ、Radiko(Model)側で毎回正しいヘッダーを付けて中継する
     this.app.get('/radiko/medialist-proxy', async (req: Request, res: Response): Promise<void> => {
-      if (this.rdk === null) {
+      if (this.radikoService === null) {
         res.status(500).send('JP_Radio::Radiko instance not initialized');
         return;
       }
@@ -185,7 +197,7 @@ export default class JpRadio {
       const token = String(req.query['token'] || '');
       const startedAt = Date.now();
       try {
-        const { contentType, body } = await this.rdk.fetchMedialist(upstreamUrl, token);
+        const { contentType, body } = await this.radikoService.fetchMedialist(upstreamUrl, token);
         // ローカルプロキシは応答が速すぎてffmpegのリロード間隔計算を狂わせるため、最低待機時間を設ける
         // (5sだと体感の遅延が大きいため2sに短縮)
         const minDurationMs = 2000;
@@ -203,17 +215,17 @@ export default class JpRadio {
 
     this.app.get('/radiko/play/:stationID', async (req: Request, res: Response): Promise<void> => {
       // FM802対策
-      this.station = String(req.params['stationID']);
+      this.currentStationId = String(req.params['stationID']);
       this.logger.info('RCT_I002', req.originalUrl);
 
-      if (this.rdk === null || this.rdk.stations?.has(this.station) === false) {
+      if (this.radikoService === null || this.radikoService.stations?.has(this.currentStationId) === false) {
         let msg: string;
-        if (this.rdk === null) {
+        if (this.radikoService === null) {
           msg = 'JP_Radio::Radiko instance not initialized';
           this.logger.error('RCT_E002');
         } else {
-          msg = `JP_Radio::${this.station} not in available stations`;
-          this.logger.error('RCT_E003', this.station);
+          msg = `JP_Radio::${this.currentStationId} not in available stations`;
+          this.logger.error('RCT_E003', this.currentStationId);
         }
         res.status(500).send(msg);
         return;
@@ -239,38 +251,51 @@ export default class JpRadio {
           // timeFreeProgressを即座に同期しておく。ストリーム開始直後はmpdのduration/seek報告が
           // 安定するまで数秒かかることがあり、その間に#startTimeFreeProgressTrackingの自己修復が
           // 発火すると、ここを更新しないままだと古い(シーク前の)位置にタイムバーが巻き戻ってしまう。
-          this.timeFreeProgress = { station: this.station, ft: timeFreeQuery.ft, to: timeFreeQuery.to, positionSec: resumePositionSec };
+          this.timeFreeProgress = { station: this.currentStationId, ft: timeFreeQuery.ft, to: timeFreeQuery.to, positionSec: resumePositionSec };
         } else {
-          const resume = this.#resolveResume(this.station, timeFreeQuery);
+          const resume = this.#resolveResume(this.currentStationId, timeFreeQuery);
           resumeSeek = resume.seek;
           resumePositionSec = resume.positionSec;
         }
       }
 
+      const tempo = this.tempo;
+      let firstPushTimer: ReturnType<typeof setTimeout> | undefined;
       const session = new StreamSession(
-        this.rdk,
-        this.station,
+        this.radikoService,
+        this.currentStationId,
         this.logger,
         () => {
           if (timeFreeQuery === undefined) {
             // max60sも待ちたくないのですぐ呼ぶ
-            setTimeout(this.#pushSongState.bind(this), 3000);
-            this.task2.start();
+            firstPushTimer = setTimeout(() => {
+              this.#pushSongState().catch((error: any) => this.logger.error('RCT_E007', error));
+            }, FIRST_STATE_PUSH_DELAY_MSEC);
+            this.#stopTimeFreeProgressTracking();
+            this.liveStateUpdateTask.start();
           } else {
             const query = timeFreeQuery;
-            setTimeout(() => this.#pushTimeFreeState(query, resumePositionSec), 3000);
-            this.#startTimeFreeProgressTracking();
+            firstPushTimer = setTimeout(() => {
+              this.#pushTimeFreeState(query, resumePositionSec).catch((error: any) => this.logger.error('RCT_E007', error));
+            }, FIRST_STATE_PUSH_DELAY_MSEC);
+            this.#startTimeFreeProgressTracking(resumePositionSec, tempo);
           }
         },
-        () => {
+        (completed) => {
+          if (completed === true) {
+            // MPDがバッファ分を再生し終えるまで、曲情報の反映と進捗の記録を続ける
+            this.timeFreeStreamCompleted = true;
+            return;
+          }
+          clearTimeout(firstPushTimer);
           if (timeFreeQuery === undefined) {
-            this.task2.stop();
+            this.liveStateUpdateTask.stop();
           } else {
             this.#stopTimeFreeProgressTracking();
           }
         },
         timeFreeQuery,
-        this.tempo,
+        tempo,
         resumeSeek,
       );
       session.start(res);
@@ -291,13 +316,15 @@ export default class JpRadio {
     // mpd自身の周期ポーリングでdurationが不正な値(0/undefined)に上書きされることがあり、
     // 10分間隔の強制更新を待たずにここで検知して毎回自己修復する(v3.1.x同様)。
     // 番組の切り替わりでも更新
-    if (state.duration === undefined || state.duration <= 0 || state.seek >= state.duration * 1000 || --this.task2Cnt <= 0 || forceUpdate === true) {
+    if (state.duration === undefined || state.duration <= 0 || state.seek >= state.duration * 1000 || --this.liveStateRefreshCountdown <= 0 || forceUpdate === true) {
       // 念のため10分間隔で強制更新
-      this.task2Cnt = 10;
-      const stationInfo = this.rdk?.stations.get(this.station);
-      const progData = await this.prg?.getCurProgram(this.station);
+      this.liveStateRefreshCountdown = 10;
+      // 番組情報の取得を待つ間に局が切り替わっても、前の局の番組を新しい局のものとして記録しないよう控えておく
+      const station = this.currentStationId;
+      const stationInfo = this.radikoService?.stations.get(station);
+      const progData = await this.programService?.getCurProgram(station);
       if (progData !== undefined) {
-        const stationName = await this.rdk?.getStationName(this.station);
+        const stationName = await this.radikoService?.getStationName(station);
         const t0 = formatTimeString(progData.ft);
         const t1 = formatTimeString(progData.tt);
         const now = formatTimeString(getCurrentRadioTime());
@@ -313,10 +340,18 @@ export default class JpRadio {
         state.duration = getTimeSpan(t0, t1);
         // msec
         state.seek = getTimeSpan(t0, now) * 1000;
-        this.liveSeekMsec = state.seek;
+        this.liveProgram = {
+          station,
+          startedAtMsec: Math.floor(Date.now() / 1000) * 1000 - state.seek,
+          durationMsec: state.duration * 1000,
+        };
 
         // workaround to allow state to be pushed when not in a volatile state
         const queueItem = this.commandRouter.stateMachine.playQueue.arrayQueue[state.position];
+        if (queueItem === undefined) {
+          // 反映するまでの間にキューが空にされた
+          return;
+        }
         queueItem.name = state.title;
         queueItem.artist = state.artist;
         queueItem.album = state.album;
@@ -338,11 +373,11 @@ export default class JpRadio {
   /**
    * ライブ再生中に過去方向へシークして追っかけ再生(タイムフリー相当)へ切り替える際、
    * `index.ts`の`seek()`から呼ばれる。旧セッションの終了(mpdの接続close)を待って
-   * `task2.stop()`が呼ばれるのを待つと、その間に#pushSongState(ライブ用)のcronが1回発火して
+   * `liveStateUpdateTask.stop()`が呼ばれるのを待つと、その間に#pushSongState(ライブ用)のcronが1回発火して
    * 新セッションのduration/曲情報を上書きしてしまうことがあるため、切替と同時に即座に停止する。
    */
   stopLiveTracking(): void {
-    this.task2.stop();
+    this.liveStateUpdateTask.stop();
   }
 
   /**
@@ -369,11 +404,11 @@ export default class JpRadio {
       if (stationId === undefined) {
         continue;
       }
-      const progData = await this.prg?.getCurProgram(stationId);
+      const progData = await this.programService?.getCurProgram(stationId);
       if (progData === undefined) {
         continue;
       }
-      const stationInfo = this.rdk?.stations.get(stationId);
+      const stationInfo = this.radikoService?.stations.get(stationId);
       const stationName = stationInfo?.name ?? stationId;
       const artist = this.#buildStationTimeLabel(stationName, progData.ft, progData.tt, messageCatalog.get('PLAYBACK_STATUS_LIVE'), false);
 
@@ -395,7 +430,7 @@ export default class JpRadio {
   /**
    * タイムフリー再生の途中再開位置を解決する。直前に再生していたのと同じ局・同じ番組(`ft`/`to`が一致)を
    * 選び直した場合のみ、前回の再生位置(`positionSec`)からの再開に必要な`seek`(実時刻)を返す。
-   * それ以外(別の局・別の番組を選んだ場合)は進捗を0にリセットし、先頭から再生する。
+   * それ以外(別の局・別の番組を選んだ場合、または前回ほぼ最後まで聴いた場合)は進捗を0にリセットし、先頭から再生する。
    * @param station 局ID。
    * @param query 再生しようとしている番組の放送区間。
    * @returns `seek`は再開先の実時刻(途中再開しない場合はundefined)、`positionSec`は再開位置(秒、0なら先頭から)。
@@ -407,7 +442,8 @@ export default class JpRadio {
       progress.station === station &&
       progress.ft === query.ft &&
       progress.to === query.to &&
-      progress.positionSec > 0
+      progress.positionSec > 0 &&
+      progress.positionSec < getTimeSpan(formatTimeString(query.ft), formatTimeString(query.to)) - RESUME_END_MARGIN_SEC
     ) {
       const seek = addSecondsToTimeString(revCnvRadioTime(query.ft), progress.positionSec);
       return { seek, positionSec: progress.positionSec };
@@ -425,22 +461,28 @@ export default class JpRadio {
    * @param resumePositionSec 途中再開の場合の再生位置(秒)。先頭からの場合は0。
    */
   async #pushTimeFreeState(query: TimeFreeQuery, resumePositionSec: number): Promise<void> {
+    const station = this.currentStationId;
     const state = this.commandRouter.stateMachine.getState();
     const t0 = formatTimeString(query.ft);
     const t1 = formatTimeString(query.to);
     state.duration = getTimeSpan(t0, t1);
     state.seek = resumePositionSec * 1000;
 
-    const stationInfo = this.rdk?.stations.get(this.station);
+    const stationInfo = this.radikoService?.stations.get(station);
+    const queueItem = this.commandRouter.stateMachine.playQueue.arrayQueue[state.position];
     if (stationInfo !== undefined) {
-      const meta = await this.#buildTimeFreeTrackMeta(this.station, stationInfo, query);
-      state.title = meta.title;
+      const meta = await this.#buildTimeFreeTrackMeta(station, stationInfo, query);
+      // 番組情報を取得できなかった場合は、キューに入れた時のタイトルを残す
+      state.title = meta.title || queueItem?.name || '';
       state.artist = meta.artist;
       state.album = meta.album;
       state.albumart = meta.albumart;
     }
 
-    const queueItem = this.commandRouter.stateMachine.playQueue.arrayQueue[state.position];
+    // 番組情報の取得を待つ間に、キューが空にされたり別の局に切り替わったりした場合は反映しない
+    if (queueItem === undefined || this.commandRouter.stateMachine.playQueue.arrayQueue.includes(queueItem) === false || this.currentStationId !== station) {
+      return;
+    }
     queueItem.duration = state.duration;
     queueItem.name = state.title;
     queueItem.artist = state.artist;
@@ -459,26 +501,35 @@ export default class JpRadio {
    * ライブ再生の`#pushSongState`と同様、継続的に上書きし直して情報が消えないようにしている。
    * durationについても同様で、`#pushTimeFreeState`は再生開始直後に1回しか呼ばれないため、その後mpdに
    * 不正な値(0/undefined)で上書きされるとシークバーが機能しなくなる。ここで毎回検知して補正する。
+   * 1.0倍以外の速度では、Volumioの再生位置(実際の経過時間)と番組内の位置が異なるため、速度を掛けて換算する。
+   * @param startPositionSec 再生を開始した番組内の位置(秒)。
+   * @param tempo 再生速度の倍率。
    */
-  #startTimeFreeProgressTracking(): void {
+  #startTimeFreeProgressTracking(startPositionSec: number, tempo: number): void {
     this.#stopTimeFreeProgressTracking();
+    this.timeFreeStreamCompleted = false;
     this.timeFreeProgressTimer = setInterval(() => {
       if (this.timeFreeProgress === null) {
         return;
       }
       const state = this.commandRouter.stateMachine.getState();
+      const queueItem = this.commandRouter.stateMachine.playQueue.arrayQueue[state.position];
+      if (this.timeFreeStreamCompleted === true && this.#isTimeFreeProgressTrack(state, queueItem) === false) {
+        // 受信後に残っていたバッファ分の再生も終わった(または別の曲に切り替わった)
+        this.#stopTimeFreeProgressTracking();
+        return;
+      }
       if (typeof state.duration !== 'number' || state.duration <= 0) {
         const t0 = formatTimeString(this.timeFreeProgress.ft);
         const t1 = formatTimeString(this.timeFreeProgress.to);
         state.duration = getTimeSpan(t0, t1);
-        state.seek = this.timeFreeProgress.positionSec * 1000;
+        state.seek = (startPositionSec + (this.timeFreeProgress.positionSec - startPositionSec) / tempo) * 1000;
         this.commandRouter.stateMachine.currentSeek = state.seek;
         this.commandRouter.stateMachine.currentSongDuration = state.duration;
       } else if (typeof state.seek === 'number') {
-        this.timeFreeProgress.positionSec = Math.floor(state.seek / 1000);
+        this.timeFreeProgress.positionSec = Math.max(0, Math.floor(startPositionSec + (state.seek / 1000 - startPositionSec) * tempo));
       }
 
-      const queueItem = this.commandRouter.stateMachine.playQueue.arrayQueue[state.position];
       if (queueItem !== undefined) {
         state.title = queueItem.name;
         state.artist = queueItem.artist;
@@ -487,6 +538,19 @@ export default class JpRadio {
         this.commandRouter.servicePushState(state, 'mpd');
       }
     }, 5000);
+  }
+
+  /**
+   * Volumioが今も、進捗を記録中のタイムフリー番組を再生(または一時停止)しているかどうかを判定する。
+   * @param state Volumioの再生状態。
+   * @param queueItem 再生位置にあるキューの項目。
+   */
+  #isTimeFreeProgressTrack(state: any, queueItem: any): boolean {
+    if (this.timeFreeProgress === null || state.status === 'stop' || typeof queueItem?.uri !== 'string') {
+      return false;
+    }
+    const { station, ft } = this.timeFreeProgress;
+    return queueItem.uri.includes(`/radiko/play/${station}?`) === true && queueItem.uri.includes(`ft=${ft}`) === true;
   }
 
   /**
@@ -561,7 +625,7 @@ export default class JpRadio {
   async radioStations(): Promise<BrowseResult> {
     this.logger.info('RCT_I005');
 
-    if (this.rdk?.stations === undefined) {
+    if (this.radikoService?.stations === undefined) {
       return {
         navigation: {
           lists: [{
@@ -575,7 +639,7 @@ export default class JpRadio {
     }
 
     const areaFilter = await this.#getSelectedAreaFilter();
-    const entries = Array.from(this.rdk.stations.entries())
+    const entries = Array.from(this.radikoService.stations.entries())
       .filter(([, stationInfo]) => this.#isStationInAreaFilter(stationInfo, areaFilter));
     // 地域名ごとにグループ化
     const grouped: Record<string, BrowseItem[]> = {};
@@ -606,7 +670,7 @@ export default class JpRadio {
           // チャンネル数（未使用）
           channels  : 0
         };
-        if (this.browseMode1 === 'type2') {
+        if (this.liveBrowseMode === 'type2') {
           // 直接再生ではなく番組情報モーダルを経由させる
           item.type = 'radio-category';
           item.uri = `radiko/proginfo/${stationId}`;
@@ -652,13 +716,13 @@ export default class JpRadio {
   async searchStations(keyword: string): Promise<BrowseList[]> {
     this.logger.info('RCT_I015', keyword);
 
-    if (this.rdk?.stations === undefined) {
+    if (this.radikoService?.stations === undefined) {
       return [];
     }
 
     const areaFilter = await this.#getSelectedAreaFilter();
     const lowerKeyword = keyword.toLowerCase();
-    const matchedEntries = Array.from(this.rdk.stations.entries()).filter(([, stationInfo]) => {
+    const matchedEntries = Array.from(this.radikoService.stations.entries()).filter(([, stationInfo]) => {
       if (this.#isStationInAreaFilter(stationInfo, areaFilter) === false) {
         return false;
       }
@@ -685,7 +749,7 @@ export default class JpRadio {
         bitdepth: 0,
         channels: 0
       };
-      if (this.browseMode1 === 'type2') {
+      if (this.liveBrowseMode === 'type2') {
         item.type = 'radio-category';
         item.uri = `radiko/proginfo/${stationId}`;
       }
@@ -756,7 +820,7 @@ export default class JpRadio {
       if (stationId === undefined) {
         return;
       }
-      const stationInfo = this.rdk?.stations.get(stationId);
+      const stationInfo = this.radikoService?.stations.get(stationId);
       if (stationInfo === undefined) {
         return;
       }
@@ -807,23 +871,20 @@ export default class JpRadio {
       if (ft === null || to === null) {
         return;
       }
-      let program = await this.prg?.findProgram(stationId, ft);
-      if (program === undefined) {
-        // 番組表の表示期間外(古い/先の)お気に入りはDBキャッシュに無いことがあるため、
-        // 「？」のまま表示せずサーバーから補う
-        await this.prg?.getStationProgramsForDate(stationId, parseRadioTime(ft).date);
-        program = await this.prg?.findProgram(stationId, ft);
-      }
+      const program = await this.#findTimeFreeProgram(stationId, ft);
       // 通常のタイムフリー番組表(stationTimetable)の項目と表示・挙動を揃える
-      // (browseMode2に応じて直接再生/番組情報モーダルを切り替え)。
+      // (timeFreeBrowseModeに応じて直接再生/番組情報モーダルを切り替え)。ただしタイムフリー番組表は
+      // 日付ごとにグループ化されているため日付表示が無くても困らないが、お気に入り一覧は複数の
+      // 日付の番組が混在するため、タイトルに日付も含める。
       const status = getProgramTimeStatus(ft, to, currentRadioTime);
       const icon = status === 'live' ? '★' : status === 'future' ? '⬜︎' : '▷';
+      const dateLabel = formatDateOnly(parseRadioTime(ft).date, 'M/d');
       const t0 = formatHourMinute(ft);
       const t1 = formatHourMinute(to);
       const item: BrowseItem = {
         service: this.serviceName,
         type: 'song',
-        title: `${icon} ${t0}-${t1} ${program?.title ?? '?'}`,
+        title: `${icon} ${dateLabel} ${t0}-${t1} ${program?.title ?? '?'}`,
         album: this.#formatPerformer(program?.pfm),
         artist: stationInfo.name,
         albumart: this.selectAlbumart(stationInfo.bannerUrl, stationInfo.logoUrl, program?.img),
@@ -835,7 +896,7 @@ export default class JpRadio {
         bitdepth: 0,
         channels: 0,
       };
-      if (this.browseMode2 === 'type2') {
+      if (this.timeFreeBrowseMode === 'type2') {
         item.type = 'radio-category';
         item.uri = `radiko/proginfo/${stationId}?ft=${ft}&to=${to}`;
       }
@@ -860,7 +921,7 @@ export default class JpRadio {
     this.logger.info('RCT_I006');
     const resultUri = mode === 'today' ? 'radiko/timefree_today' : 'radiko/timefree';
 
-    if (this.rdk?.stations === undefined) {
+    if (this.radikoService?.stations === undefined) {
       return {
         navigation: {
           lists: [{
@@ -876,7 +937,7 @@ export default class JpRadio {
     const timetableSegment = mode === 'today' ? 'timetable_today' : 'timetable';
     const areaFilter = await this.#getSelectedAreaFilter();
     const grouped: Record<string, BrowseItem[]> = {};
-    for (const [stationId, stationInfo] of this.rdk.stations.entries()) {
+    for (const [stationId, stationInfo] of this.radikoService.stations.entries()) {
       if (this.#isStationInAreaFilter(stationInfo, areaFilter) === false) {
         continue;
       }
@@ -924,13 +985,13 @@ export default class JpRadio {
   async stationTimetable(stationId: string, opts?: { isToday?: boolean; ft?: string; to?: string }): Promise<BrowseResult> {
     this.logger.info('RCT_I007', stationId);
 
-    const stationInfo = this.rdk?.stations.get(stationId);
+    const stationInfo = this.radikoService?.stations.get(stationId);
     let stationName = stationInfo?.name;
     if (stationName === undefined) {
       stationName = stationId;
     }
 
-    const today = getCurrentDate();
+    const today = getCurrentRadioDate();
     let fromDateOnly: string;
     let toDateOnly: string;
     if (opts?.isToday === true) {
@@ -946,7 +1007,7 @@ export default class JpRadio {
 
     // まずDBキャッシュを検索し、サーバーへは足りない日付分だけ問い合わせる(v3.1.x同様、
     // 表示のたびに毎回サーバーへ問い合わせていた挙動(表示が遅い原因)を避ける)。
-    const programs = await this.prg?.findProgramsInRange(stationId, fromDateOnly, toDateOnly) ?? [];
+    const programs = await this.programService?.findProgramsInRange(stationId, fromDateOnly, toDateOnly) ?? [];
 
     // DBにない日付(未取得、またはGitHub issue #21関連の30日超過分)を日別APIで個別に補う。
     // 「今日」はclearOldProgram(6h間隔)により終了済みの番組が随時削除され、DBの内容が
@@ -960,7 +1021,7 @@ export default class JpRadio {
       }
     }
     if (missingDates.length > 0) {
-      const extraPrograms = await this.prg?.getStationProgramsForDates(stationId, missingDates) ?? [];
+      const extraPrograms = await this.programService?.getStationProgramsForDates(stationId, missingDates) ?? [];
       const programById = new Map(programs.map((program) => [program.id, program]));
       for (const program of extraPrograms) {
         programById.set(program.id, program);
@@ -1003,7 +1064,7 @@ export default class JpRadio {
             bitdepth: 0,
             channels: 0
           };
-          if (this.browseMode2 === 'type2') {
+          if (this.timeFreeBrowseMode === 'type2') {
             // 直接再生ではなく番組情報モーダルを経由させる
             item.type = 'radio-category';
             item.uri = `radiko/proginfo/${stationId}?ft=${program.ft}&to=${program.tt}`;
@@ -1059,7 +1120,7 @@ export default class JpRadio {
    * @returns 局が存在しない場合はnull。
    */
   async getTrackMeta(stationId: string, timeFreeQuery?: TimeFreeQuery): Promise<TrackMeta | null> {
-    const stationInfo = this.rdk?.stations.get(stationId);
+    const stationInfo = this.radikoService?.stations.get(stationId);
     if (stationInfo === undefined) {
       return null;
     }
@@ -1091,10 +1152,10 @@ export default class JpRadio {
     // モーダル表示用にここだけで個別に取得する。
     let info = '';
     if (timeFreeQuery !== undefined) {
-      const program = await this.prg?.findProgram(stationId, timeFreeQuery.ft);
+      const program = await this.#findTimeFreeProgram(stationId, timeFreeQuery.ft);
       info = program?.info ?? '';
     } else {
-      const progData = await this.prg?.getCurProgram(stationId);
+      const progData = await this.programService?.getCurProgram(stationId);
       info = progData?.info ?? '';
     }
     return {
@@ -1118,7 +1179,7 @@ export default class JpRadio {
    * @returns 番組情報が取得できない場合はnull。
    */
   async getCurrentProgramWindow(stationId: string): Promise<{ ft: string; tt: string } | null> {
-    const progData = await this.prg?.getCurProgram(stationId);
+    const progData = await this.programService?.getCurProgram(stationId);
     if (progData === undefined) {
       return null;
     }
@@ -1126,11 +1187,20 @@ export default class JpRadio {
   }
 
   /**
-   * ライブ再生の直近の再生位置(msec)を返す。`index.ts`の`seek()`が過去/未来方向を判定する際、
-   * 信頼できない`stateMachine`側の値の代わりに参照する({@link liveSeekMsec}参照)。
+   * ライブ再生の現在の再生位置(番組開始からのmsec)を返す。`index.ts`の`seek()`が過去/未来方向を判定する際、
+   * 信頼できない`stateMachine`側の値の代わりに参照する({@link liveProgram}参照)。
+   * 局の切り替え直後や番組の終了後など、現在の番組がまだ反映されていない間は0を返す
+   * (=過去方向とは判定されず、`seek()`側の{@link forcePushSongState}で最新の番組に更新される)。
    */
   getLiveSeekMsec(): number {
-    return this.liveSeekMsec;
+    if (this.liveProgram === null || this.liveProgram.station !== this.currentStationId) {
+      return 0;
+    }
+    const seekMsec = Date.now() - this.liveProgram.startedAtMsec;
+    if (seekMsec < 0 || seekMsec >= this.liveProgram.durationMsec) {
+      return 0;
+    }
+    return seekMsec;
   }
 
   /**
@@ -1138,10 +1208,10 @@ export default class JpRadio {
    * エリア選択設定画面で「自分のエリア」を示すために使う。
    */
   async getMyAreaId(): Promise<string> {
-    if (this.rdk === null) {
+    if (this.radikoService === null) {
       return '';
     }
-    return this.rdk.getMyAreaId();
+    return this.radikoService.getMyAreaId();
   }
 
   /**
@@ -1154,10 +1224,10 @@ export default class JpRadio {
    * @param areaId エリアID(例: 'JP13')、または{@link NATIONWIDE_AREA_ID}。
    */
   getAreaStations(areaId: string): string[] {
-    if (this.rdk === null) {
+    if (this.radikoService === null) {
       return [];
     }
-    const stations = Array.from(this.rdk.stations.values());
+    const stations = Array.from(this.radikoService.stations.values());
     if (areaId === NATIONWIDE_AREA_ID) {
       return stations.filter((stationInfo) => stationInfo.regionName === '全国').map((stationInfo) => stationInfo.name);
     }
@@ -1165,14 +1235,28 @@ export default class JpRadio {
   }
 
   /**
-   * 指定局・指定区間のタイムフリー番組情報を組み立てる。DBに該当番組が見つからない場合は
+   * タイムフリー番組を検索する。再起動後や放送終了後の番組はDBに無いことがあるため、その場合はサーバーから補う。
+   * @param stationId 局ID。
+   * @param ft 番組の放送開始時刻(ラジオ時間表記)。
+   */
+  async #findTimeFreeProgram(stationId: string, ft: string): Promise<RadikoProgramData | undefined> {
+    const program = await this.programService?.findProgram(stationId, ft);
+    if (program !== undefined) {
+      return program;
+    }
+    const programs = await this.programService?.getStationProgramsForDate(stationId, parseRadioTime(ft).date);
+    return programs?.find((candidate) => candidate.ft === ft);
+  }
+
+  /**
+   * 指定局・指定区間のタイムフリー番組情報を組み立てる。サーバーからも該当番組を取得できない場合は
    * タイトル等を空のまま返す(URIのft/toから放送時間だけは表示できるようにする)。
    * @param stationId 局ID。
    * @param stationInfo 局情報(局名・エリア名などの表示に使う)。
    * @param query 番組の放送区間。
    */
   async #buildTimeFreeTrackMeta(stationId: string, stationInfo: StationInfo, query: TimeFreeQuery): Promise<TrackMeta> {
-    const program = await this.prg?.findProgram(stationId, query.ft);
+    const program = await this.#findTimeFreeProgram(stationId, query.ft);
     let title = '';
     let album = '';
     let img = '';
@@ -1219,7 +1303,7 @@ export default class JpRadio {
    * @param stationInfo 局情報(局名・エリア名などの表示に使う)。
    */
   async #buildTrackMeta(stationId: string, stationInfo: StationInfo): Promise<TrackMeta> {
-    const progData = await this.prg?.getCurProgram(stationId);
+    const progData = await this.programService?.getCurProgram(stationId);
     let title = '';
     let album = '';
     let progImg = '';
@@ -1271,8 +1355,8 @@ export default class JpRadio {
       return;
     }
 
-    this.prg = new RdkProg(this.logger);
-    this.rdk = new Radiko(this.logger, this.port);
+    this.programService = new RdkProg(this.logger);
+    this.radikoService = new Radiko(this.logger, this.port);
     // ここで時間かかり過ぎて，
     //   Plugin music_service jp_radio failed to complete 'onStart' in a timely fashion
     // って怒られるので，awaitを外してみた。
@@ -1282,18 +1366,12 @@ export default class JpRadio {
     // 未処理のPromise rejectionとなり、Node.jsのデフォルト挙動でVolumioプロセス全体がクラッシュする。
     // 誤ったアカウント情報は設定に保存されたままのため、次回起動時も同じ場所でクラッシュを繰り返し、
     // 最悪の場合OS再インストールが必要になるレベルの被害に繋がるため、必ず捕捉する。
-    this.#init().catch((error: any) => {
-      this.logger.error('RCT_E006', error);
-      this.commandRouter.pushToastMessage(
-        'error',
-        messageCatalog.get('APP_TITLE'),
-        error?.message || messageCatalog.get('ERROR_GENERIC'),
-      );
-    });
+    this.#initWithRetry();
 
     return new Promise((resolve, reject) => {
       this.server = this.app
-        .listen(this.port, () => {
+        // 接続元は同じ機器内のmpd/ffmpegだけなので、LAN側からは接続できないようにする
+        .listen(this.port, '127.0.0.1', () => {
           this.logger.info('RCT_I010', this.port);
           this.commandRouter.pushToastMessage('success', messageCatalog.get('APP_TITLE'), messageCatalog.get('BOOT_COMPLETED'));
           this.commandRouter.servicePushState({
@@ -1302,7 +1380,7 @@ export default class JpRadio {
             title: 'Radiko 起動中',
             uri: ''
           });
-          this.task1.start();
+          this.programUpdateTask.start();
           resolve();
         })
         .on('error', (error: any) => {
@@ -1322,15 +1400,21 @@ export default class JpRadio {
    */
   async stop(): Promise<void> {
     if (this.server !== null) {
-      this.task1.stop();
-      this.task2.stop();
+      this.programUpdateTask.stop();
+      this.liveStateUpdateTask.stop();
       this.#stopTimeFreeProgressTracking();
+      if (this.initRetryTimer !== null) {
+        clearTimeout(this.initRetryTimer);
+        this.initRetryTimer = null;
+      }
       this.server.close();
       this.server = null;
 
-      await this.prg?.dbClose();
-      this.prg = null;
-      this.rdk = null;
+      // 進行中の#init()が停止を検知できるよう、DBのクローズを待つ前に参照を破棄する
+      const programService = this.programService;
+      this.programService = null;
+      this.radikoService = null;
+      await programService?.dbClose();
 
       this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('STOPPED'));
     }
@@ -1348,7 +1432,7 @@ export default class JpRadio {
     if (areaFilter === null) {
       return null;
     }
-    const [myArea, memberType] = (await this.rdk?.getMyAreaId())?.split('/') ?? [];
+    const [myArea, memberType] = (await this.radikoService?.getMyAreaId())?.split('/') ?? [];
     if (memberType === '' && myArea !== undefined) {
       areaFilter.add(myArea);
     }
@@ -1374,14 +1458,44 @@ export default class JpRadio {
   }
 
   /**
+   * {@link #init}を実行し、失敗した場合(起動直後のネットワーク未接続等)は間隔を延ばしながら
+   * 成功するまで再試行する。完了は待たない。{@link stop}後は再試行しない。
+   * @param retryCount これまでの再試行回数。エラートーストは初回(0)の失敗時だけ出す。
+   */
+  #initWithRetry(retryCount = 0): void {
+    const radikoService = this.radikoService;
+    this.#init().catch((error: any) => {
+      if (this.radikoService !== radikoService) {
+        // 実行中に停止(または停止後に再起動)された
+        return;
+      }
+      this.logger.error('RCT_E006', error);
+      if (retryCount === 0) {
+        this.commandRouter.pushToastMessage(
+          'error',
+          messageCatalog.get('APP_TITLE'),
+          error?.message || messageCatalog.get('ERROR_GENERIC'),
+        );
+      }
+      this.initRetryTimer = setTimeout(() => {
+        this.initRetryTimer = null;
+        this.#initWithRetry(retryCount + 1);
+      }, Math.min(INIT_RETRY_BASE_MSEC * 2 ** retryCount, INIT_RETRY_MAX_MSEC));
+    });
+  }
+
+  /**
    * 起動直後にRadikoへログイン・局一覧を取得し、番組表を初回更新する。
    */
   async #init(): Promise<void> {
     this.logger.info('RCT_I011');
-    if (this.rdk !== null) {
-      await this.rdk.init(this.acct);
+    const radikoService = this.radikoService;
+    if (radikoService !== null) {
+      await radikoService.init(this.loginAccount);
     }
-    await this.#pgupdate(true);
+    if (this.radikoService === radikoService) {
+      await this.#pgupdate(true);
+    }
   }
 
   /**
@@ -1393,15 +1507,17 @@ export default class JpRadio {
    * @param whenBoot trueの場合は起動時呼び出しとしてトースト通知を出す。
    */
   async #pgupdate(whenBoot = false): Promise<void> {
-    if (this.prg !== null) {
+    // 更新中にstop()されるとthis.programServiceがnullになるため、参照を控えておく
+    const programService = this.programService;
+    if (programService !== null) {
       this.logger.info('RCT_I012');
       if (whenBoot === true) {
         this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('PROGRAM_DATA_GETTING'));
       }
 
       // JP**/AreaFree
-      const myAreaId = await this.rdk?.getMyAreaId();
-      let stationsMap = this.rdk?.stations;
+      const myAreaId = await this.radikoService?.getMyAreaId();
+      let stationsMap = this.radikoService?.stations;
       if (stationsMap === undefined) {
         stationsMap = new Map<string, StationInfo>();
       }
@@ -1413,8 +1529,11 @@ export default class JpRadio {
       //const areaIDs = new Array('JP13', 'JP27') // デバッグ用(東京/大阪だけ)
 
       const updateStartTime = new Date();
-      await this.prg.updatePrograms(areaIdArray, stationsMap, whenBoot);
-      await this.prg.clearOldProgram();
+      await programService.updatePrograms(areaIdArray, stationsMap, whenBoot);
+      await programService.clearOldProgram();
+      if (this.programService !== programService) {
+        return;
+      }
       const updateEndTime = new Date();
       const processingTime = updateEndTime.getTime() - updateStartTime.getTime();
 
