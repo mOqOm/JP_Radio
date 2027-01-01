@@ -5,7 +5,7 @@ Japanese radio relay server for Volumio4
 
 📖 インストール手順・開発者向け情報は [Wiki](https://github.com/mOqOm/JP_Radio/wiki) を参照してください。
 
-機能、画面、設定の詳細は [機能仕様書](docs/FEATURES.md) にまとめています。
+機能、画面、設定の詳細は [機能仕様書](docs/FEATURES.md)、開発者向けを含むその他の資料は [資料の一覧](docs/README.md) にまとめています。
 
 ## 変更履歴
 ### version 4.1.1(2026/08/12)

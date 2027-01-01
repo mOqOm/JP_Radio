@@ -31,7 +31,7 @@ Commit `package-lock.json` together with any dependency change.
 
 ## コードの決まり / Code conventions
 
-機能仕様は [docs/FEATURES.md](docs/FEATURES.md)、変更時に守ることは [docs/SPEC.md](docs/SPEC.md)、処理の流れの図は [docs/FLOW.md](docs/FLOW.md) にまとめています。 / See [docs/FEATURES.md](docs/FEATURES.md) for features, [docs/SPEC.md](docs/SPEC.md) for constraints, and [docs/FLOW.md](docs/FLOW.md) for diagrams (all in Japanese).
+機能、処理の流れ、命名規則、変更時に守ることは [docs/](docs/README.md) にまとめています。 / See [docs/](docs/README.md) (Japanese) for features, diagrams, naming rules and constraints.
 
 - `var` は使わず、再代入しない変数は `const` にします。 / Use `const`, or `let` when reassigning. Never use `var`.
 - 変数名は役割が分かるものにします(`task1` のような連番は避ける)。 / Use descriptive names, not numbered ones such as `task1`.
