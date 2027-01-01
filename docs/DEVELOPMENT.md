@@ -48,6 +48,7 @@ flowchart LR
   program -->|番組表| server[(radiko)]
   radiko -->|認証・局一覧| server
   ffmpeg -->|音声を受信| server
+  linkStyle default stroke:#888
 ```
 
 ### 内部サーバー
@@ -73,6 +74,7 @@ flowchart TD
   programs --> failed{"失敗した<br>エリアがある?"}
   failed -->|ある| retry["失敗したエリアだけ再取得<br>(1分〜30分間隔)"] --> failed
   failed -->|ない| ready([番組情報がそろう])
+  linkStyle default stroke:#888
 ```
 
 ログインが通信の失敗で終わった場合は、未ログインのまま局一覧と番組表を取得し、ログインだけを後から再試行します。アカウントを拒否された場合は再試行しません。
@@ -160,9 +162,10 @@ flowchart TD
   modal -->|再生ボタンを押す| kind{"ライブ局?<br>番組?"}
   kind -->|ライブ局| live[ライブ再生]
   kind -->|番組| status{放送状態}
-  status -->|配信前| toast[メッセージを表示] --> live
+  status -->|配信前| toast["メッセージを表示して<br>ライブ再生"]
   status -->|放送中| chase[番組の頭から追っかけ再生]
   status -->|放送終了| timefree[タイムフリー再生]
+  linkStyle default stroke:#888
 ```
 
 追っかけ再生とタイムフリー再生は同じ処理で、途中まで聴いた番組なら続きから再生します。
@@ -265,15 +268,15 @@ radikoへの通信は、1回につき15秒で打ち切ります。ffmpegを起�
 ```mermaid
 flowchart TD
   exit([ffmpegが終了]) --> stopped{"MPDが<br>接続を切った?"}
-  stopped -->|はい| finish([再生終了])
+  stopped -->|はい| finish1([再生終了])
   stopped -->|いいえ| type{再生の種類}
-  type -->|タイムフリー| finish
+  type -->|タイムフリー| finish2([再生終了])
   type -->|ライブ| stable{"10秒以上<br>動いていた?"}
-  stable -->|はい| reset[失敗回数を0に戻す] --> wait
-  stable -->|いいえ| count[失敗回数を1増やす] --> limit{"10回<br>続けて失敗?"}
-  limit -->|はい| finish
-  limit -->|いいえ| wait["失敗回数に応じて待つ"]
-  wait --> restart([ffmpegを起動し直す])
+  stable -->|はい| restart1(["失敗回数を0に戻し、<br>500ミリ秒後に起動し直す"])
+  stable -->|いいえ| limit{"10回<br>続けて失敗?"}
+  limit -->|はい| finish3([再生終了])
+  limit -->|いいえ| restart2(["1〜30秒待って<br>起動し直す"])
+  linkStyle default stroke:#888
 ```
 
 ## radikoの仕様
@@ -409,6 +412,7 @@ flowchart LR
   license --> finalize
   other["i18n/、UIConfig.jsonなど"] --> finalize
   finalize --> dir[("/data/plugins/<br>music_service/jp_radio")]
+  linkStyle default stroke:#888
 ```
 
 - **依存の追加:** 標準の機能や短いコードで済むものには、パッケージを追加しません。追加する時は、`npm run bundle` の前後で `dist/index.js` の大きさを比べてください。
