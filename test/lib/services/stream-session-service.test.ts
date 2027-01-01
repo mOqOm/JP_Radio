@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import { spawn } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -251,6 +252,20 @@ describe('StreamSession', () => {
     expect(play).toHaveBeenCalledTimes(1);
     expect(kill).not.toHaveBeenCalled();
     expect(onStopped).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['ライブは再試行する', undefined, 0], ['タイムフリーは再生終了とする', TIME_FREE, 1]])('ffmpegが見つからなくても例外にならず、%s', async (_name, query, stoppedCount) => {
+    play.mockImplementationOnce(async () => spawn('jp-radio-no-such-command', [], { stdio: ['ignore', 'pipe', 'pipe'] }));
+    play.mockResolvedValue(new FakeFfmpeg(1002));
+    await start(query);
+    await new Promise((resolve) => setImmediate(resolve));
+    await jest.advanceTimersByTimeAsync(1000);
+
+    expect(logger.error).toHaveBeenCalledWith('SES_E004', expect.objectContaining({ code: 'ENOENT' }));
+    expect(onStopped).toHaveBeenCalledTimes(stoppedCount);
+    expect(play).toHaveBeenCalledTimes(2 - stoppedCount);
+    expect(res.writableEnded).toBe(stoppedCount === 1);
+    expect(kill).not.toHaveBeenCalled();
   });
 
   it('起動後のコールバックが例外を投げても、二重にffmpegを起動しない', async () => {

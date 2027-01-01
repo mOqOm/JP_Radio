@@ -15,6 +15,13 @@ import { getCurrentRadioTime, getCurrentRadioDate, getProgramTimeStatus, parseRa
 
 export = ControllerJpRadio;
 
+/** 内部サーバーのポート番号の初期値。 */
+const DEFAULT_SERVICE_PORT = 9000;
+/** 設定できるポート番号の範囲(UIConfig.jsonの`servicePort`と揃える)。 */
+const SERVICE_PORT_RANGE = { min: 1024, max: 65535 };
+/** 設定できるネットワーク遅延補正値(秒)の範囲(UIConfig.jsonの`networkDelay`と揃える)。 */
+const NETWORK_DELAY_RANGE = { min: 0, max: 300 };
+
 /**
  * Volumio4のmusic_serviceプラグインとして登録されるコントローラ。
  * Volumioのコア(CoreCommandRouter/CorePlayQueue)から各ライフサイクルメソッドを呼び出され、
@@ -126,6 +133,21 @@ class ControllerJpRadio {
   }
 
   /**
+   * 設定画面の数値入力を検証する。空欄は`Number('')`で0になってしまうため、明示的に不正とする。
+   * @param input 入力値。
+   * @param range 許可する範囲(両端を含む)。
+   * @returns 範囲内の整数ならその値、それ以外はnull。
+   */
+  private parseIntegerInput(input: unknown, range: { min: number; max: number }): number | null {
+    const text = String(input ?? '').trim();
+    const num = Number(text);
+    if (text === '' || Number.isInteger(num) === false || num < range.min || num > range.max) {
+      return null;
+    }
+    return num;
+  }
+
+  /**
    * 設定画面(`radikoAreas.<areaId>`、`AREA_REGIONS`に含まれる全エリアID。都道府県の`JP1`~`JP47`に
    * 加え、全国ネット局用の`NATIONWIDE_AREA_ID`も含む)で選択済みのエリアIDの一覧を返す。
    * 何も選択されていなければ空配列(→全国47エリアを取得するデフォルト動作)。
@@ -193,6 +215,7 @@ class ControllerJpRadio {
    * UI設定画面で入力されたサービスポート番号・ネットワーク遅延補正値を保存する。
    * サービスポートの変更は内部サーバーの再バインドが必要なため再起動を促すが、ネットワーク遅延補正値は
    * {@link setRadioDelay}で即座に反映できるため、それだけの変更なら再起動は不要。
+   * どちらかが空欄や範囲外なら、何も保存せずにトースト通知する。
    * @param data 保存ボタンから渡される入力値。
    */
   async saveNetworkSetting(data: { servicePort: string; networkDelay: string }): Promise<void> {
@@ -200,15 +223,22 @@ class ControllerJpRadio {
     if (this.config === null) {
       return;
     }
-    const newPort = Number(data.servicePort);
-    const newDelay = Number(data.networkDelay);
+    const newPort = this.parseIntegerInput(data.servicePort, SERVICE_PORT_RANGE);
+    const newDelay = this.parseIntegerInput(data.networkDelay, NETWORK_DELAY_RANGE);
+    if (newPort === null || newDelay === null) {
+      this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get(
+        'ERROR_INVALID_NETWORK_SETTING',
+        SERVICE_PORT_RANGE.min, SERVICE_PORT_RANGE.max, NETWORK_DELAY_RANGE.min, NETWORK_DELAY_RANGE.max,
+      ));
+      return;
+    }
     let portChanged = false;
     let delayChanged = false;
-    if (isNaN(newPort) === false && this.config.get('servicePort') !== newPort) {
+    if (this.config.get('servicePort') !== newPort) {
       this.config.set('servicePort', newPort);
       portChanged = true;
     }
-    if (isNaN(newDelay) === false && this.config.get('networkDelay') !== newDelay) {
+    if (this.config.get('networkDelay') !== newDelay) {
       this.config.set('networkDelay', newDelay);
       delayChanged = true;
     }
@@ -453,7 +483,8 @@ class ControllerJpRadio {
 
       const radikoUser = this.config.get('radikoUser');
       const radikoPass = this.config.get('radikoPass');
-      const servicePort = this.config.get('servicePort');
+      // 以前のバージョンで空欄を保存すると0になっていたため、範囲外なら初期値で起動する
+      const servicePort = this.parseIntegerInput(this.config.get('servicePort'), SERVICE_PORT_RANGE) ?? DEFAULT_SERVICE_PORT;
       const liveBrowseMode = this.config.get('browseMode1');
       const timeFreeBrowseMode = this.config.get('browseMode2');
       const radikoAreaIds = this.getRadikoAreaIds();
@@ -993,25 +1024,24 @@ class ControllerJpRadio {
    * タイトルやアルバムアートなどの表示用メタデータはURIに含めず、{@link RadioController.getTrackMeta}で都度取得し直す
    * (長い日本語テキストや画像URLをそのままURIに埋め込みたくないため)。
    * タイムフリー再生時は`?ft=&to=`クエリで放送区間を受け取る。
-   * @param uri キュー内のURI。
+   * @param uri キュー内のURI、またはBrowse画面の項目のURI({@link RadioController.toPlayUri}で再生用URIに変換する)。
    */
   explodeUri(uri: string): Promise<any> {
     this.logger.info('IDX_I016', uri);
     const defer = libQ.defer();
 
-    // uri=http://localhost:9000/radiko/play/FMT[?ft=...&to=...]
-    const parsedUri = new URL(uri);
-    const segments = parsedUri.pathname.split('/');
-    const serviceId = segments[1];
-    const stationId = segments[3];
-    const ft = parsedUri.searchParams.get('ft');
-    const to = parsedUri.searchParams.get('to');
-
     const appRadio = this.appRadio;
-    if (serviceId !== 'radiko' || appRadio === null) {
+    const playUri = appRadio?.toPlayUri(uri) ?? null;
+    if (appRadio === null || playUri === null) {
       defer.resolve();
       return defer.promise;
     }
+
+    // playUri=http://localhost:9000/radiko/play/FMT[?ft=...&to=...]
+    const parsedUri = new URL(playUri);
+    const stationId = parsedUri.pathname.split('/')[3];
+    const ft = parsedUri.searchParams.get('ft');
+    const to = parsedUri.searchParams.get('to');
 
     let timeFreeQuery: TimeFreeQuery | undefined;
     if (ft !== null && to !== null) {
@@ -1036,7 +1066,7 @@ class ControllerJpRadio {
           artist: meta.artist,
           album: meta.album,
           albumart: meta.albumart,
-          uri,
+          uri: playUri,
         });
       })
       .fail((error: any) => {
@@ -1183,7 +1213,7 @@ class ControllerJpRadio {
       this.commandRouter.playListManager.favouritesPlaylistFolder,
       'radio-favourites',
       'webradio',
-      data.uri,
+      this.appRadio?.toPlayUri(data.uri) ?? data.uri,
       this.buildFavouriteTitle(data.title ?? '', data.artist),
       data.albumart
     );
@@ -1200,7 +1230,7 @@ class ControllerJpRadio {
       this.commandRouter.playListManager.favouritesPlaylistFolder,
       'radio-favourites',
       'webradio',
-      data.uri
+      this.appRadio?.toPlayUri(data.uri) ?? data.uri
     );
   }
 }

@@ -175,7 +175,7 @@ export default class StreamSession {
       this.currentFfmpeg = ffmpeg;
       const startedAt = performance.now();
 
-      ffmpeg.on('exit', (code, signal) => {
+      const handleExit = (code: number | null, signal: string | null): void => {
         this.logger.info('SES_I003', String(ffmpeg.pid), String(code), String(signal));
         this.currentFfmpeg = null;
         if (this.stopped === true) {
@@ -195,6 +195,15 @@ export default class StreamSession {
           this.failureCount++;
         }
         this.#scheduleReconnect(res);
+      };
+      ffmpeg.on('exit', handleExit);
+      // リスナーが無いと未捕捉例外になりVolumioごと落ちるため、必ず受け取る
+      ffmpeg.on('error', (error: any) => {
+        this.logger.error('SES_E004', error);
+        if (ffmpeg.pid === undefined) {
+          // 起動できなかった場合(ffmpegが見つからない等)は'exit'が来ないため、ここで終了扱いにする
+          handleExit(null, null);
+        }
       });
       ffmpeg.stderr?.on('data', (chunk: Buffer) => {
         this.logger.error('SES_E003', chunk.toString().trim());

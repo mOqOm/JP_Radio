@@ -1172,6 +1172,27 @@ export default class RadioController {
   }
 
   /**
+   * このプラグインのURIを再生用URI(`http://localhost:<port>/radiko/play/<局ID>`)に変換する。Browse画面の項目は、
+   * 番組情報モーダル(`radiko/proginfo/...`)や番組表(`radiko/timetable/...`)へ遷移するURIを持つことがあり、
+   * そのままではお気に入りの登録・解除や再生キューへの追加に使えないため。
+   * @param uri 変換元のURI。再生用URIならそのまま返す。
+   * @returns 局を特定できないURI(ルートメニュー等)の場合はnull。
+   */
+  toPlayUri(uri: string): string | null {
+    if (uri.includes('/radiko/play/') === true) {
+      return uri;
+    }
+    const [path, queryStr] = uri.split('?');
+    const [root, page, stationId] = path.split('/');
+    if (root !== 'radiko' || stationId === undefined || ['proginfo', 'timetable', 'timetable_today'].includes(page) === false) {
+      return null;
+    }
+    const playUri = `http://localhost:${this.port}/radiko/play/${stationId}`;
+    // 番組表のft/toは表示期間(日付のみ)で番組の放送区間ではないため、番組情報のものだけを引き継ぐ
+    return page === 'proginfo' && queryStr !== undefined ? `${playUri}?${queryStr}` : playUri;
+  }
+
+  /**
    * 指定局の現在放送中の番組の放送区間(ft/tt)を返す。ライブ再生中に過去方向へシークされた際、
    * 「追っかけ再生」(現在放送中の番組をタイムフリー相当でその時点から再生)に切り替えるためのURIを
    * 組み立てるのに使う(`index.ts`の`seek()`から呼ばれる)。

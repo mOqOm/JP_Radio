@@ -1,6 +1,8 @@
 import ControllerJpRadio from '../src/index';
 import { setRadioDelay } from '@/utils/radio-time';
 import { messageCatalog } from '@/utils/message-catalog';
+import { LoggerEx } from '@/utils/logger';
+import RadioController from '@/controllers/radio-controller';
 
 const LIVE_URI = 'http://localhost:9000/radiko/play/FMT';
 
@@ -61,5 +63,73 @@ describe('ControllerJpRadio.clearAddPlayTrack', () => {
     expect(sendMpdCommand.mock.calls.map(([command]) => command)).toEqual(['stop', 'clear', `add "${LIVE_URI}"`, 'play']);
     expect(pushToastMessage).toHaveBeenCalledTimes(1);
     expect(pushToastMessage).toHaveBeenCalledWith(level, messageCatalog.get('APP_TITLE'), messageCatalog.get(messageId));
+  });
+});
+
+describe('ControllerJpRadio (Browse画面の項目のURI)', () => {
+  const query = 'ft=20260725120000&to=20260725130000';
+
+  function createWithRadio() {
+    const commonAddToPlaylist = jest.fn();
+    const commonRemoveFromPlaylist = jest.fn();
+    const controller = new ControllerJpRadio({
+      coreCommand: { playListManager: { commonAddToPlaylist, commonRemoveFromPlaylist } },
+      logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    });
+    const radio = new RadioController(9000, new LoggerEx({ info: jest.fn() } as unknown as Console), null, {}, 'jp_radio');
+    const getTrackMeta = jest.spyOn(radio, 'getTrackMeta').mockResolvedValue({ title: '番組', artist: '局', album: '', albumart: '' });
+    (controller as any).appRadio = radio;
+    return { controller, getTrackMeta, commonAddToPlaylist, commonRemoveFromPlaylist };
+  }
+
+  it.each([
+    [`radiko/proginfo/FMT?${query}`, `${LIVE_URI}?${query}`],
+    ['radiko/proginfo/FMT', LIVE_URI],
+    ['radiko/timetable/FMT?ft=20260725&to=20260725', LIVE_URI],
+    ['radiko/timetable_today/FMT', LIVE_URI],
+    [`${LIVE_URI}?${query}`, `${LIVE_URI}?${query}`],
+  ])('%sは、お気に入りの登録・解除でもキューへの追加でも再生用URIになる', async (uri, expected) => {
+    const { controller, commonAddToPlaylist, commonRemoveFromPlaylist } = createWithRadio();
+    controller.addToFavourites({ uri, title: '番組' });
+    controller.removeFromFavourites({ uri });
+    expect(commonAddToPlaylist.mock.calls[0][3]).toBe(expected);
+    expect(commonRemoveFromPlaylist.mock.calls[0][3]).toBe(expected);
+    expect(await controller.explodeUri(uri)).toMatchObject({ uri: expected, title: '番組', service: 'jp_radio' });
+  });
+
+  it('局を特定できないURIは、例外にせず何も追加しない', async () => {
+    const { controller, getTrackMeta } = createWithRadio();
+    for (const uri of ['radiko', 'radiko/live', 'radiko/timefree/favourites', 'invalid']) {
+      expect(await controller.explodeUri(uri)).toBeUndefined();
+    }
+    expect(getTrackMeta).not.toHaveBeenCalled();
+  });
+});
+
+describe('ControllerJpRadio.saveNetworkSetting', () => {
+  async function save(servicePort: string, networkDelay: string) {
+    const pushToastMessage = jest.fn();
+    const controller = new ControllerJpRadio({
+      coreCommand: { pushToastMessage, broadcastMessage: jest.fn(), getI18nString: (key: string) => key },
+      logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    });
+    const set = jest.fn();
+    (controller as any).config = { get: (key: string) => (key === 'servicePort' ? 9000 : 20), set };
+    await controller.saveNetworkSetting({ servicePort, networkDelay });
+    return { set, pushToastMessage };
+  }
+
+  afterEach(() => setRadioDelay(20));
+
+  it.each([['', '20'], ['9000', ''], ['80', '20'], ['65536', '20'], ['abc', '20'], ['9000.5', '20'], ['9001', '301'], ['9001', '-1']])(
+    'ポート「%s」・遅延「%s」は何も保存せず、エラーを通知する', async (port, delay) => {
+      const { set, pushToastMessage } = await save(port, delay);
+      expect(set).not.toHaveBeenCalled();
+      expect(pushToastMessage).toHaveBeenCalledWith('error', expect.any(String), expect.stringContaining('1024'));
+    });
+
+  it('範囲内の値は、変更されたものだけを保存する', async () => {
+    expect((await save('9001', '20')).set.mock.calls).toEqual([['servicePort', 9001]]);
+    expect((await save('9000', '0')).set.mock.calls).toEqual([['networkDelay', 0]]);
   });
 });

@@ -7,6 +7,9 @@ import { CookieJar } from 'tough-cookie';
  * 機能(リトライ・キャッシュ等)は持たない。
  */
 
+/** 1リクエスト(応答本文の受信を含む)の制限時間(ミリ秒)。無応答のまま待ち続けず、呼び出し元の再試行に任せる。 */
+const REQUEST_TIMEOUT_MS = 15000;
+
 export interface HttpResponse<T = string> {
   body: T;
   headers: Record<string, string>;
@@ -73,7 +76,9 @@ async function request(method: 'GET' | 'POST', url: string, options: HttpRequest
       }
     }
 
-    const res = await fetch(currentUrl, { method: currentMethod, headers, body, redirect: 'manual' });
+    const res = await fetch(currentUrl, {
+      method: currentMethod, headers, body, redirect: 'manual', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
 
     if (options.cookieJar !== undefined) {
       await collectSetCookies(res, options.cookieJar, currentUrl);

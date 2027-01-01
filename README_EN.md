@@ -38,6 +38,10 @@ Japanese radio relay server for Volumio4
 + 2027/01/01 Fixed empty titles when playing a Time-Free program from the queue or favourites after a restart or some time after it aired
 + 2027/01/01 Fixed a Time-Free program that had been played to the end restarting near its end when selected again, and the resume position being wrong at speeds other than 1.0x
 + 2027/01/01 Fixed a possible crash of Volumio itself when the queue was cleared right after playback started
++ 2027/01/01 Fixed a possible crash of Volumio itself when ffmpeg could not be started
++ 2027/01/01 Fixed adding/removing favourites and adding to the queue from the Browse screen sometimes not working when the program info modal setting is selected
++ 2027/01/01 Fixed the service port and network delay being saved as 0 when left blank. Out-of-range values are now rejected with a notification
++ 2027/01/01 Requests to radiko now time out after 15 seconds instead of waiting for a long time when there is no response
 ### version 4.1.0(2026/07/25)
 + 2026/07/25 Grouped the Time-Free timetable by date, with prev-week/prev-day/next-day/next-week navigation and on-air status icons (★on air/⬜︎not yet aired/▷playable)
 + 2026/07/25 Added a "Time-Free (Today)" shortcut
