@@ -57,6 +57,7 @@ Japanese radio relay server for Volumio4
 + 2027/01/01 Fixed the connection being left open when the plugin was disabled during playback
 + 2027/01/01 Fixed stations sometimes missing from the Volumio search results when radiko responded slowly
 + 2027/01/01 Fixed Volumio not being notified when uninstallation had finished
++ 2027/01/01 Added the plugin manifest (volumio-plugin.json) and an icon of the required size, following the official Volumio plugin rules
 
 ### version 4.1.0(2026/07/25)
 + 2026/07/25 Grouped the Time-Free timetable by date, with prev-week/prev-day/next-day/next-week navigation and on-air status icons (★on air/⬜︎not yet aired/▷playable)

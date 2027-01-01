@@ -424,6 +424,9 @@ flowchart LR
 
 - **依存の追加:** 標準の機能や短いコードで済むものには、パッケージを追加しません。追加する時は、`npm run bundle` の前後で `dist/index.js` の大きさを比べてください。
 - **ライセンス:** まとめたファイルに含まれるため、GPLなど、このプラグインのMITライセンスと両立しないものは使えません。各パッケージのライセンスは `dist/THIRD_PARTY_LICENSES.txt` に自動でまとめます。
+- **プラグイン情報:** 名前、バージョン、変更点の要約、接続先のホストなどは [volumio-plugin.json](../volumio-plugin.json) に書きます。Volumioが読む `package.json` にも同じ値が必要で、ずれていると `npm test` が失敗します。リリースのたびに `version` と `changelog`(英語)を更新し、接続先が増えたら `network` に加えます。
+- **公式の検査:** `npx --package=@volumio/plugin-sdk volumio-plugin check .` で、[Volumioの規則](https://developers.volumio.com/plugins/reference/rules)に合っているかを確認できます。
+- **アイコン:** ブラウズ画面の入口には、Volumioの規則に合わせて512×512の `app_radiko.png` を使います。`app_radiko.svg` は、画像の無い番組に使うほか、登録済みのお気に入りからも参照されるため、削除しません。
 - **設定ファイル:** [plugin-config.ts](../src/lib/utils/plugin-config.ts) で読み書きします。以前使っていた `v-conf` と同じ形式なので、形式を変えると保存済みの設定を読めなくなります。
 
 ### 資料の直し方

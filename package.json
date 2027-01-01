@@ -16,9 +16,11 @@
   "license": "MIT",
   "repository": "https://github.com/mOqOm/JP_Radio",
   "volumio_info": {
-    "prettyName": "JP Radio",
-    "icon": "fa-volume-up",
     "plugin_type": "music_service",
+    "prettyName": "JP Radio",
+    "details": "Japanese radio relay server for Volumio4",
+    "icon": "fa-volume-up",
+    "changelog": "Search programs by title or performer, continue listening from where you stopped, and see the latest episode of favourite programs. All settings now apply without a restart. Smaller package, automatic recovery from network errors, and many bug fixes.",
     "architectures": [
       "amd64",
       "armhf"
@@ -26,8 +28,7 @@
     "os": [
       "bookworm"
     ],
-    "details": "Japanese radio relay server for Volumio4",
-    "changelog": ""
+    "function": "jp-radio"
   },
   "engines": {
     "node": ">=20.5.1",

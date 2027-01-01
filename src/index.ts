@@ -696,7 +696,7 @@ class ControllerJpRadio {
       uri: 'radiko',
       plugin_type: 'music_service',
       plugin_name: this.serviceName,
-      albumart: '/albumart?sourceicon=music_service/jp_radio/assets/images/app_radiko.svg'
+      albumart: '/albumart?sourceicon=music_service/jp_radio/assets/images/app_radiko.png'
     });
   }
 
