@@ -11,7 +11,7 @@
 | Model | `src/lib/services/` | radikoとの通信、番組表の保存、ffmpegの管理 |
 | Model | `src/lib/models/` | データの型 |
 | Model | `src/lib/logic/` | 通信や状態を持たない判定・選択の処理 |
-| View | `radio-controller.ts`、`index.ts` の一部 | 局一覧・番組表・番組情報モーダルの表示データ。まだControllerから分離していない |
+| View | `src/lib/views/` | 局一覧・番組表・再生中の曲情報・番組情報モーダルの表示データ。渡されたデータの整形だけを行い、通信や再生の制御はしない |
 | Controller | `src/index.ts` | Volumioからの呼び出しの受付 |
 | Controller | `src/lib/controllers/` | 内部サーバーと再生の制御 |
 | 共通 | `src/lib/utils/`、`src/lib/consts/`、`src/lib/types/` | 汎用の処理、定数、外部ライブラリの型定義 |

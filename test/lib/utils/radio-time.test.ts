@@ -8,7 +8,6 @@ import {
   formatHourMinute,
   toMinutePrecision,
   getTimeSpan,
-  isWithinTimeFreeWindow,
   fromRadioTime,
   addSecondsToTimeString,
 } from '@/utils/radio-time';
@@ -90,20 +89,6 @@ describe('getTimeSpan', () => {
 
   it('endがbeginより前ならマイナスを返す', () => {
     expect(getTimeSpan('06:00:00', '05:00:00')).toBe(-3600);
-  });
-});
-
-describe('isWithinTimeFreeWindow', () => {
-  it('既に放送開始済みの番組はtrue', () => {
-    expect(isWithinTimeFreeWindow('20250831050000', '20250831120000')).toBe(true);
-  });
-
-  it('放送開始時刻と現在時刻が同じならtrue', () => {
-    expect(isWithinTimeFreeWindow('20250831120000', '20250831120000')).toBe(true);
-  });
-
-  it('まだ放送されていない(未来の)番組はfalse', () => {
-    expect(isWithinTimeFreeWindow('20250901050000', '20250831120000')).toBe(false);
   });
 });
 

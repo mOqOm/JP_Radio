@@ -270,18 +270,6 @@ export function getTimeSpan(begin: string, end: string): number {
   return toSeconds(end) - toSeconds(begin);
 }
 
-/**
- * 番組がタイムフリーで再生可能(=既に放送開始済み)かどうかを判定する。
- * `ft`/`currentRadioTime`はどちらも{@link toRadioTime}で正規化された`'yyyyMMddHHmmss'`文字列
- * (日付+時刻が矛盾なく連動している)なので、単純な文字列比較で時系列の前後関係を判定できる。
- * 「タイムフリーとして古すぎないか(保持期間内か)」はここでは判定しない(Radiko側APIの応答に委ねる)。
- * @param ft 判定対象の番組の放送開始時刻。
- * @param currentRadioTime 現在時刻(`getCurrentRadioTime`の戻り値)。
- */
-export function isWithinTimeFreeWindow(ft: string, currentRadioTime: string): boolean {
-  return ft <= currentRadioTime;
-}
-
 /** 番組の放送状態。`'future'`=配信開始前、`'live'`=放送中(追っかけ再生になる)、`'past'`=放送終了済み(タイムフリー再生可能)。 */
 export type ProgramTimeStatus = 'future' | 'live' | 'past';
 

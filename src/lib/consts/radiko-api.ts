@@ -18,10 +18,6 @@ export const LOGIN_URL = 'https://radiko.jp/ap/member/webapi/member/login';
  */
 export const CHECK_URL = 'https://radiko.jp/ap/member/webapi/v2/member/login/check';
 /**
- * ログアウトAPI
- */
-export const LOGOUT_URL = 'https://radiko.jp/ap/member/webapi/member/logout';
-/**
  * 認証第1段階(auth1)API
  */
 export const AUTH1_URL = 'https://radiko.jp/v2/api/auth1';
@@ -69,14 +65,6 @@ export const STATION_FULL_URL = 'http://radiko.jp/v3/station/region/full.xml';
  * 指定日・指定エリアの番組表XML。例: `20250831/JP13.xml`
  */
 export const PROG_DATE_AREA_URL = 'http://radiko.jp/v3/program/date/%s/%s.xml';
-/**
- * 指定エリアの直近番組表XML。例: `JP13.xml`（直近）
- */
-export const PROG_NOW_AREA_URL = 'http://radiko.jp/v3/program/now/%s.xml';
-/**
- * 指定エリアの今日の番組表XML(AM5:00に切り替わる)。例: `JP13.xml`
- */
-export const PROG_TODAY_AREA_URL = 'http://radiko.jp/v3/program/today/%s.xml';
 
 // 番組表（日付別）
 /**

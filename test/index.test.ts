@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import libQ from 'kew';
 import ControllerJpRadio from '../src/index';
 import { setRadioDelay } from '@/utils/radio-time';
 import { messageCatalog } from '@/utils/message-catalog';
@@ -165,5 +168,37 @@ describe('ControllerJpRadio.migrateFavourites', () => {
 
   it.each([[[other, current]], [[]], [undefined]])('書き換えるものが無ければ保存しない', async (favourites) => {
     expect(await migrate(favourites)).not.toHaveBeenCalled();
+  });
+});
+
+describe('ControllerJpRadio.getUIConfig', () => {
+  const settings: Record<string, unknown> = {
+    servicePort: 9100, networkDelay: 25, radikoUser: '', radikoPass: '', browseMode1: 'type2', browseMode2: 'type1',
+    tempo: '1.5', albumartType: 'type2', programPeriodFrom: 3, programPeriodTo: 2, timeFormat: 'yyyy/MM/dd HH:mm-HH:mm',
+  };
+
+  async function load(reorder: boolean) {
+    const uiconf = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'UIConfig.json'), 'utf8'));
+    if (reorder === true) {
+      uiconf.sections.reverse();
+      uiconf.sections.forEach((section: any) => section.content?.reverse());
+    }
+    const controller = new ControllerJpRadio({
+      coreCommand: { sharedVars: { get: () => 'ja' }, i18nJson: () => libQ.resolve(uiconf) },
+      logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    });
+    (controller as any).config = { get: (key: string) => settings[key] };
+    const result = await controller.getUIConfig();
+    const values: Record<string, unknown> = {};
+    for (const section of result.sections) {
+      for (const content of section.content ?? []) {
+        values[content.id] = content.value?.value ?? content.value;
+      }
+    }
+    return values;
+  }
+
+  it.each([['UIConfig.jsonの並び順のまま', false], ['並び順を逆にしても', true]])('%s、保存済みの値が各項目に入る', async (_name, reorder) => {
+    expect(await load(reorder)).toMatchObject(settings);
   });
 });

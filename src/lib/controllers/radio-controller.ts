@@ -2,8 +2,10 @@ import express, { Application, Request, Response } from 'express';
 import cron from 'node-cron';
 import ProgramService from '@/services/program-service';
 import RadikoService from '@/services/radiko-service';
+import BrowseView from '@/views/browse-view';
+import type { FavouriteProgramEntry, StationEntry } from '@/views/browse-view';
 import StreamSession from '@/services/stream-session-service';
-import type { BrowseItem, BrowseList, BrowseResult } from '@/models/browse-result-model';
+import type { BrowseList, BrowseResult } from '@/models/browse-result-model';
 import type { StationInfo } from '@/models/station-model';
 import type { LoginAccount } from '@/models/auth-model';
 import type { RadikoProgramData } from '@/models/radiko-program-model';
@@ -12,9 +14,8 @@ import type { TimeFreeQuery } from '@/models/time-free-query-model';
 import type { ProgInfoData } from '@/models/prog-info-model';
 
 import {
-  getRadioDelay, getCurrentHourMinute, getCurrentRadioTime, getCurrentRadioDate, formatTimeString, formatHourMinute, getTimeSpan,
-  fromRadioTime, addSecondsToTimeString, parseRadioTime, getProgramTimeStatus, formatDateOnly, addDaysToDateOnly,
-  formatRadioTimeRange, formatRadioTimeRangeTimeOnly,
+  getRadioDelay, getCurrentHourMinute, getCurrentRadioTime, getCurrentRadioDate, formatTimeString,
+  getTimeSpan, fromRadioTime, addSecondsToTimeString, parseRadioTime, addDaysToDateOnly,
 } from '@/utils/radio-time';
 import { resolveAreaIds, resolveAreaFilter } from '@/logic/area-resolver';
 import { NATIONWIDE_AREA_ID } from '@/consts/area-name';
@@ -63,20 +64,16 @@ export default class RadioController {
   private programRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly serviceName: string;
+  /** 表示データの組み立て。 */
+  private readonly browseView: BrowseView;
   // 以下は設定画面から再起動無しで変更を反映できるよう、あえてreadonlyにしていない
   // (詳細は末尾のupdate*系メソッド群を参照)。
-  private liveBrowseMode: string;
-  private timeFreeBrowseMode: string;
   private radikoAreaIds: string[];
   private tempo: number;
   /** タイムフリー番組表のページングのデフォルト範囲(過去方向、日数)。 */
   private programPeriodFrom: number;
   /** タイムフリー番組表のページングのデフォルト範囲(未来方向、日数)。 */
   private programPeriodTo: number;
-  /** 番組表示用の日時フォーマット(`'<日付書式> <開始時刻書式>-<終了時刻書式>'`)。 */
-  private timeFormat: string;
-  /** アルバムアート取得方式('type1'=バナー, 'type2'=局ロゴ, 'type3'=番組画像)。 */
-  private albumartType: string;
 
   /** タイムフリー再生の途中再開用の進捗(局・番組・再生位置)。同じ番組を選び直した時だけ使う。 */
   private timeFreeProgress: { station: string; ft: string; to: string; positionSec: number } | null = null;
@@ -111,14 +108,11 @@ export default class RadioController {
     this.loginAccount = loginAccount;
     this.commandRouter = commandRouter;
     this.serviceName = serviceName;
-    this.liveBrowseMode = liveBrowseMode;
-    this.timeFreeBrowseMode = timeFreeBrowseMode;
+    this.browseView = new BrowseView(serviceName, port, { liveBrowseMode, timeFreeBrowseMode, timeFormat, albumartType });
     this.radikoAreaIds = radikoAreaIds;
     this.tempo = tempo;
     this.programPeriodFrom = programPeriodFrom;
     this.programPeriodTo = programPeriodTo;
-    this.timeFormat = timeFormat;
-    this.albumartType = albumartType;
 
     // 番組表データ更新（6h間隔）。cronは本体のタイムゾーンで動くため、30分ごとに日本時間を確認する
     this.programUpdateTask = cron.schedule('0,30 * * * *', () => {
@@ -142,8 +136,7 @@ export default class RadioController {
    * @param timeFreeBrowseMode タイムフリー番組選択時の動作。
    */
   updateBrowseMode(liveBrowseMode: string, timeFreeBrowseMode: string): void {
-    this.liveBrowseMode = liveBrowseMode;
-    this.timeFreeBrowseMode = timeFreeBrowseMode;
+    this.browseView.updateSettings({ liveBrowseMode, timeFreeBrowseMode });
   }
 
   /**
@@ -169,7 +162,7 @@ export default class RadioController {
    * @param albumartType アルバムアート取得方式。
    */
   updateAlbumartType(albumartType: string): void {
-    this.albumartType = albumartType;
+    this.browseView.updateSettings({ albumartType });
   }
 
   /**
@@ -181,7 +174,7 @@ export default class RadioController {
   updateTimetableDisplay(programPeriodFrom: number, programPeriodTo: number, timeFormat: string): void {
     this.programPeriodFrom = programPeriodFrom;
     this.programPeriodTo = programPeriodTo;
-    this.timeFormat = timeFormat;
+    this.browseView.updateSettings({ timeFormat });
   }
 
   /**
@@ -340,18 +333,17 @@ export default class RadioController {
       const stationInfo = this.radikoService?.stations.get(station);
       const progData = await this.programService?.getCurProgram(station);
       if (progData !== undefined) {
-        const stationName = await this.radikoService?.getStationName(station);
         const t0 = formatTimeString(progData.ft);
         const t1 = formatTimeString(progData.tt);
         const now = formatTimeString(getCurrentRadioTime());
-        const artist = this.#buildStationTimeLabel(stationName ?? '', progData.ft, progData.tt, messageCatalog.get('PLAYBACK_STATUS_LIVE'), false);
+        const meta = this.browseView.liveTrackMeta(stationInfo?.name ?? '', stationInfo, progData);
         this.logger.info('RCT_I003', t0, t1);
-        this.logger.info('RCT_I004', artist, now);
+        this.logger.info('RCT_I004', meta.artist, now);
 
-        state.title = progData.title;
-        state.artist = artist;
-        state.album = this.#formatPerformer(progData.pfm);
-        state.albumart = this.selectAlbumart(stationInfo?.bannerUrl, stationInfo?.logoUrl, progData.img);
+        state.title = meta.title;
+        state.artist = meta.artist;
+        state.album = meta.album;
+        state.albumart = meta.albumart;
         // sec
         state.duration = getTimeSpan(t0, t1);
         // msec
@@ -425,14 +417,13 @@ export default class RadioController {
         continue;
       }
       const stationInfo = this.radikoService?.stations.get(stationId);
-      const stationName = stationInfo?.name ?? stationId;
-      const artist = this.#buildStationTimeLabel(stationName, progData.ft, progData.tt, messageCatalog.get('PLAYBACK_STATUS_LIVE'), false);
+      const meta = this.browseView.liveTrackMeta(stationInfo?.name ?? stationId, stationInfo, progData);
 
-      if (queueItem.artist !== artist) {
-        queueItem.name = progData.title;
-        queueItem.album = this.#formatPerformer(progData.pfm);
-        queueItem.artist = artist;
-        queueItem.albumart = this.selectAlbumart(stationInfo?.bannerUrl, stationInfo?.logoUrl, progData.img);
+      if (queueItem.artist !== meta.artist) {
+        queueItem.name = meta.title;
+        queueItem.album = meta.album;
+        queueItem.artist = meta.artist;
+        queueItem.albumart = meta.albumart;
         changed = true;
       }
     }
@@ -487,7 +478,7 @@ export default class RadioController {
     const stationInfo = this.radikoService?.stations.get(station);
     const queueItem = this.commandRouter.stateMachine.playQueue.arrayQueue[state.position];
     if (stationInfo !== undefined) {
-      const meta = await this.#buildTimeFreeTrackMeta(station, stationInfo, query);
+      const meta = this.browseView.timeFreeTrackMeta(stationInfo, query, await this.#findTimeFreeProgram(station, query.ft));
       // 番組情報を取得できなかった場合は、キューに入れた時のタイトルを残す
       state.title = meta.title || queueItem?.name || '';
       state.artist = meta.artist;
@@ -586,420 +577,111 @@ export default class RadioController {
   }
 
   /**
-   * ルートメニュー(ライブ/タイムフリー/タイムフリー(今日)/お気に入り2種)を返す。各項目は`radio-category`型
-   * (お気に入りのみ`radio-favourites`型)で、選択すると{@link radioStations}/{@link timeFreeStations}/
-   * {@link radioFavouriteStations}へ遷移する。
+   * ルートメニューを返す。
    */
   async rootMenu(): Promise<BrowseResult> {
-    const items: BrowseItem[] = [
-      {
-        service: this.serviceName,
-        type: 'radio-category',
-        title: messageCatalog.get('BROWSE_LABEL_LIVE'),
-        icon: 'fa fa-microphone',
-        uri: 'radiko/live',
-      },
-      {
-        service: this.serviceName,
-        type: 'radio-favourites',
-        title: messageCatalog.get('BROWSE_LABEL_LIVE_FAVOURITES'),
-        icon: 'fa fa-heart',
-        uri: 'radiko/live/favourites',
-      },
-      {
-        service: this.serviceName,
-        type: 'radio-category',
-        title: messageCatalog.get('BROWSE_LABEL_TIMEFREE'),
-        icon: 'fa fa-clock-o',
-        uri: 'radiko/timefree',
-      },
-      {
-        service: this.serviceName,
-        type: 'radio-category',
-        title: messageCatalog.get('BROWSE_LABEL_TIMEFREE_TODAY'),
-        icon: 'fa fa-calendar-check-o',
-        uri: 'radiko/timefree_today',
-      },
-      {
-        service: this.serviceName,
-        type: 'radio-favourites',
-        title: messageCatalog.get('BROWSE_LABEL_TIMEFREE_FAVOURITES'),
-        icon: 'fa fa-heartbeat',
-        uri: 'radiko/timefree/favourites',
-      },
-    ];
-
-    return {
-      navigation: {
-        lists: [{
-          title: messageCatalog.get('APP_TITLE'),
-          availableListViews: ['grid', 'list'],
-          items
-        }]
-      },
-      uri: 'radiko'
-    };
+    return this.browseView.rootMenu();
   }
 
   /**
-   * 局一覧をVolumioのBrowse画面用データ(地域名ごとにグループ化したリスト)に変換して返す。
+   * ライブの局一覧を返す。
    */
   async radioStations(): Promise<BrowseResult> {
     this.logger.info('RCT_I005');
-
-    if (this.radikoService?.stations === undefined) {
-      return {
-        navigation: {
-          lists: [{
-            title: messageCatalog.get('BROWSE_LABEL_LIVE'),
-            availableListViews: ['grid', 'list'],
-            items: []
-          }]
-        },
-        uri: 'radiko/live'
-      };
-    }
-
-    const areaFilter = await this.#getSelectedAreaFilter();
-    const entries = Array.from(this.radikoService.stations.entries())
-      .filter(([, stationInfo]) => this.#isStationInAreaFilter(stationInfo, areaFilter));
-    // 地域名ごとにグループ化
-    const grouped: Record<string, BrowseItem[]> = {};
-
-    const stationPromises = entries.map(async ([stationId, stationInfo]) => {
-      try {
-        const meta = await this.#buildTrackMeta(stationId, stationInfo);
-        const uri = `http://localhost:${this.port}/radiko/play/${stationId}`;
-
-        const item: BrowseItem = {
-          // explodeUriを呼び出す先のサービス名
-          service   : this.serviceName,
-          type      : 'song',
-          // 番組タイトル
-          title     : meta.title,
-          // パーソナリティ名
-          album: meta.album,
-          // 地域名 / 局名 / 放送時間
-          artist    : meta.artist,
-          // 番組画像URL
-          albumart  : meta.albumart,
-          // 再生URI
-          uri       : uri,
-          // サンプルレート（未使用）
-          samplerate: '',
-          // ビット深度（未使用）
-          bitdepth  : 0,
-          // チャンネル数（未使用）
-          channels  : 0
-        };
-        if (this.liveBrowseMode === 'type2') {
-          // 直接再生ではなく番組情報モーダルを経由させる
-          item.type = 'radio-category';
-          item.uri = `radiko/proginfo/${stationId}`;
-        }
-        const region = stationInfo.regionName || messageCatalog.get('BROWSE_REGION_OTHER');
-        if (grouped[region] === undefined) {
-          grouped[region] = [];
-        }
-        grouped[region].push(item);
-      } catch (error: any) {
-        this.logger.error('RCT_E004', stationId, error);
-      }
-    });
-
-    await Promise.all(stationPromises);
-
-    const lists: BrowseList[] = Object.entries(grouped)
-      // 全国広域局(regionName === '全国')は地域別一覧の最後に表示する
-      .sort(([a], [b]) => {
-        if (a === '全国') return 1;
-        if (b === '全国') return -1;
-        return 0;
-      })
-      .map(([regionName, items]) => ({
-        title: regionName,
-        availableListViews: ['grid', 'list'],
-        items
-      }));
-
-    return {
-      navigation: {
-        lists
-      },
-      uri: 'radiko/live'
-    };
+    const stations = await this.#getVisibleStations();
+    return this.browseView.liveStations(stations !== null ? await this.#withCurrentProgram(stations) : null);
   }
 
   /**
    * 局名・ローマ字局名にキーワードを含む局を検索し、Volumioの検索結果画面用データを返す。
-   * ライブの局一覧と同じ`song`型の項目(直接再生)を返す。
    * @param keyword 検索キーワード(前後の空白を除いたもの)。
    */
   async searchStations(keyword: string): Promise<BrowseList[]> {
     this.logger.info('RCT_I015', keyword);
-
-    if (this.radikoService?.stations === undefined) {
-      return [];
-    }
-
-    const areaFilter = await this.#getSelectedAreaFilter();
     const lowerKeyword = keyword.toLowerCase();
-    const matchedEntries = Array.from(this.radikoService.stations.entries()).filter(([, stationInfo]) => {
-      if (this.#isStationInAreaFilter(stationInfo, areaFilter) === false) {
-        return false;
-      }
-      return stationInfo.name.toLowerCase().includes(lowerKeyword)
-        || stationInfo.asciiName.toLowerCase().includes(lowerKeyword);
-    });
-
-    if (matchedEntries.length === 0) {
-      return [];
-    }
-
-    const items = await Promise.all(matchedEntries.map(async ([stationId, stationInfo]) => {
-      const meta = await this.#buildTrackMeta(stationId, stationInfo);
-      const uri = `http://localhost:${this.port}/radiko/play/${stationId}`;
-      const item: BrowseItem = {
-        service: this.serviceName,
-        type: 'song',
-        title: meta.title,
-        album: meta.album,
-        artist: meta.artist,
-        albumart: meta.albumart,
-        uri,
-        samplerate: '',
-        bitdepth: 0,
-        channels: 0
-      };
-      if (this.liveBrowseMode === 'type2') {
-        item.type = 'radio-category';
-        item.uri = `radiko/proginfo/${stationId}`;
-      }
-      return item;
-    }));
-
-    return [{
-      title: messageCatalog.get('BROWSE_LABEL_LIVE'),
-      availableListViews: ['grid', 'list'],
-      items
-    }];
+    const matchedStations = (await this.#getVisibleStations() ?? []).filter(({ stationInfo }) =>
+      stationInfo.name.toLowerCase().includes(lowerKeyword) || stationInfo.asciiName.toLowerCase().includes(lowerKeyword)
+    );
+    return this.browseView.searchResult(await this.#withCurrentProgram(matchedStations));
   }
 
   /**
-   * お気に入り登録済みの局・番組をBrowse画面用データに変換して返す。
+   * 「エリア選択」設定で表示対象になっている局を返す。局一覧を未取得ならnull。
+   */
+  async #getVisibleStations(): Promise<StationEntry[] | null> {
+    const stations = this.radikoService?.stations;
+    if (stations === undefined) {
+      return null;
+    }
+    const areaFilter = await this.#getSelectedAreaFilter();
+    return Array.from(stations, ([stationId, stationInfo]) => ({ stationId, stationInfo }))
+      .filter(({ stationInfo }) => this.#isStationInAreaFilter(stationInfo, areaFilter));
+  }
+
+  /**
+   * 各局に放送中の番組を付ける。
+   */
+  async #withCurrentProgram(stations: StationEntry[]): Promise<StationEntry[]> {
+    return Promise.all(stations.map(async (station) => ({
+      ...station, program: await this.programService?.getCurProgram(station.stationId),
+    })));
+  }
+
+  /**
+   * お気に入り登録済みの局・番組を返す。Volumioのお気に入りプレイリストを、局(`?ft=&to=`無し)と
+   * タイムフリー番組(`?ft=&to=`付き)に分類する。
    * @param mode `'live'`ならお気に入りのライブ局一覧、`'timefree'`ならお気に入りの局(番組表への入口)+
    *   お気に入り登録済みの個別番組の一覧。
    */
   async radioFavouriteStations(mode: 'live' | 'timefree'): Promise<BrowseResult> {
     this.logger.info('RCT_I014', mode);
-    const [stationItems, programItems] = await this.#commonRadioFavouriteStations(mode);
-
-    const lists: BrowseList[] = [];
-    if (mode === 'live') {
-      lists.push({
-        title: messageCatalog.get('BROWSE_LABEL_LIVE_FAVOURITES'),
-        availableListViews: ['grid', 'list'],
-        items: stationItems,
-      });
-    } else {
-      lists.push({
-        title: messageCatalog.get('BROWSE_TITLE_FAVOURITES_STATION'),
-        availableListViews: ['grid', 'list'],
-        items: stationItems,
-      });
-      lists.push({
-        title: messageCatalog.get('BROWSE_TITLE_FAVOURITES_TIMEFREE'),
-        availableListViews: ['list'],
-        items: programItems,
-      });
-    }
-
-    return {
-      navigation: { lists },
-      uri: `radiko/${mode}/favourites`
-    };
-  }
-
-  /**
-   * お気に入りプレイリスト(`getRadioFavouritesContent`)の内容を、局一覧(ライブまたはタイムフリー番組表への
-   * 入口)と番組一覧(タイムフリーの個別お気に入り番組、`mode==='timefree'`時のみ)の2配列に分類・整形する。
-   * @param mode `'live'`または`'timefree'`。
-   */
-  async #commonRadioFavouriteStations(mode: 'live' | 'timefree'): Promise<[BrowseItem[], BrowseItem[]]> {
-    const stationItems: BrowseItem[] = [];
-    const programItems: BrowseItem[] = [];
     const currentRadioTime = getCurrentRadioTime();
+    const favourites: any[] = await this.commandRouter.playListManager.getRadioFavouritesContent() ?? [];
 
-    const favouriteStations: any[] = await this.commandRouter.playListManager.getRadioFavouritesContent() ?? [];
-
-    const tasks = favouriteStations.map(async (data: any) => {
-      const uriStr: string = data.uri;
-      if (typeof uriStr !== 'string' || uriStr.includes('/radiko/play/') === false) {
-        return;
+    const stations: StationEntry[] = [];
+    const programs: FavouriteProgramEntry[] = [];
+    for (const { uri } of favourites) {
+      if (typeof uri !== 'string' || uri.includes('/radiko/play/') === false) {
+        continue;
       }
-      const [liveUri, queryStr]: string[] = uriStr.split('?');
-      const stationId = liveUri.split('/').pop();
-      if (stationId === undefined) {
-        return;
-      }
+      const [liveUri, queryStr] = uri.split('?');
+      const stationId = liveUri.split('/').pop() ?? '';
       const stationInfo = this.radikoService?.stations.get(stationId);
       if (stationInfo === undefined) {
-        return;
+        continue;
       }
-
-      if (mode === 'live') {
-        if (queryStr === undefined) {
-          // ライブお気に入り(ft/to無しのURIのみ対象)
-          const meta = await this.#buildTrackMeta(stationId, stationInfo);
-          stationItems.push({
-            service: this.serviceName,
-            type: 'song',
-            title: meta.title,
-            album: meta.album,
-            artist: meta.artist,
-            albumart: meta.albumart,
-            uri: `http://localhost:${this.port}/radiko/play/${stationId}`,
-            favourite: true,
-            samplerate: '',
-            bitdepth: 0,
-            channels: 0,
-          });
-        }
-        return;
-      }
-
-      // mode === 'timefree'
       if (queryStr === undefined) {
-        // 局そのものをお気に入り登録 → タイムフリー番組表への入口として表示
-        stationItems.push({
-          service: this.serviceName,
-          type: 'radio-category',
-          title: stationInfo.name,
-          artist: `${stationInfo.areaKanji || stationInfo.areaName} / ${stationInfo.name}`,
-          albumart: this.selectAlbumart(stationInfo.bannerUrl, stationInfo.logoUrl, undefined),
-          uri: `radiko/timetable/${stationId}`,
-          favourite: true,
-          samplerate: '',
-          bitdepth: 0,
-          channels: 0,
-        });
-        return;
+        stations.push({ stationId, stationInfo });
+        continue;
       }
-
-      // 特定番組(ft/to付き)をお気に入り登録
       const params = new URLSearchParams(queryStr);
       const ft = params.get('ft');
       const to = params.get('to');
-      if (ft === null || to === null) {
-        return;
+      if (ft !== null && to !== null) {
+        programs.push({ stationId, stationInfo, query: { ft, to } });
       }
-      const program = await this.#findTimeFreeProgram(stationId, ft);
-      // 通常のタイムフリー番組表(stationTimetable)の項目と表示・挙動を揃える
-      // (timeFreeBrowseModeに応じて直接再生/番組情報モーダルを切り替え)。ただしタイムフリー番組表は
-      // 日付ごとにグループ化されているため日付表示が無くても困らないが、お気に入り一覧は複数の
-      // 日付の番組が混在するため、タイトルに日付も含める。
-      const status = getProgramTimeStatus(ft, to, currentRadioTime);
-      const icon = status === 'live' ? '★' : status === 'future' ? '⬜︎' : '▷';
-      const dateLabel = formatDateOnly(parseRadioTime(ft).date, 'M/d');
-      const t0 = formatHourMinute(ft);
-      const t1 = formatHourMinute(to);
-      const item: BrowseItem = {
-        service: this.serviceName,
-        type: 'song',
-        title: `${icon} ${dateLabel} ${t0}-${t1} ${program?.title ?? '?'}`,
-        album: this.#formatPerformer(program?.pfm),
-        artist: stationInfo.name,
-        albumart: this.selectAlbumart(stationInfo.bannerUrl, stationInfo.logoUrl, program?.img),
-        uri: `http://localhost:${this.port}/radiko/play/${stationId}?ft=${ft}&to=${to}`,
-        time: ft,
-        duration: getTimeSpan(formatTimeString(ft), formatTimeString(to)),
-        favourite: true,
-        samplerate: '',
-        bitdepth: 0,
-        channels: 0,
-      };
-      if (this.timeFreeBrowseMode === 'type2') {
-        item.type = 'radio-category';
-        item.uri = `radiko/proginfo/${stationId}?ft=${ft}&to=${to}`;
-      }
-      programItems.push(item);
-    });
+    }
 
-    await Promise.all(tasks);
-
-    stationItems.sort((a, b) => (a.artist ?? '').localeCompare(b.artist ?? ''));
-    programItems.sort((a, b) => (a.time ?? '').localeCompare(b.time ?? ''));
-
-    return [stationItems, programItems];
+    if (mode === 'live') {
+      return this.browseView.liveFavourites(await this.#withCurrentProgram(stations));
+    }
+    const programsWithInfo = await Promise.all(programs.map(async (entry) => ({
+      ...entry, program: await this.#findTimeFreeProgram(entry.stationId, entry.query.ft),
+    })));
+    return this.browseView.timeFreeFavourites(stations, programsWithInfo, currentRadioTime);
   }
 
   /**
-   * タイムフリー用の局一覧をVolumioのBrowse画面用データに変換して返す。
-   * 各アイテムは`radio-category`型(直接再生ではなく再度ブラウズを呼び出す)にし、
-   * 選択すると{@link stationTimetable}で番組一覧に遷移する。
-   * @param mode `'today'`指定時は各局の遷移先URIを`radiko/timetable_today/<stationId>`にする(当日分のみ表示)。
+   * タイムフリーの局一覧を返す。選択すると{@link stationTimetable}に遷移する。
+   * @param mode `'today'`なら、遷移先を当日分だけの番組表にする。
    */
   async timeFreeStations(mode: 'normal' | 'today' = 'normal'): Promise<BrowseResult> {
     this.logger.info('RCT_I006');
-    const resultUri = mode === 'today' ? 'radiko/timefree_today' : 'radiko/timefree';
-
-    if (this.radikoService?.stations === undefined) {
-      return {
-        navigation: {
-          lists: [{
-            title: messageCatalog.get('BROWSE_LABEL_TIMEFREE'),
-            availableListViews: ['grid', 'list'],
-            items: []
-          }]
-        },
-        uri: resultUri
-      };
-    }
-
-    const timetableSegment = mode === 'today' ? 'timetable_today' : 'timetable';
-    const areaFilter = await this.#getSelectedAreaFilter();
-    const grouped: Record<string, BrowseItem[]> = {};
-    for (const [stationId, stationInfo] of this.radikoService.stations.entries()) {
-      if (this.#isStationInAreaFilter(stationInfo, areaFilter) === false) {
-        continue;
-      }
-      const areaName = stationInfo.areaKanji || stationInfo.areaName;
-      const item: BrowseItem = {
-        service: this.serviceName,
-        type: 'radio-category',
-        title: stationInfo.name,
-        artist: `${areaName} / ${stationInfo.name}`,
-        albumart: this.selectAlbumart(stationInfo.bannerUrl, stationInfo.logoUrl, undefined),
-        uri: `radiko/${timetableSegment}/${stationId}`,
-        samplerate: '',
-        bitdepth: 0,
-        channels: 0
-      };
-      const region = stationInfo.regionName || messageCatalog.get('BROWSE_REGION_OTHER');
-      if (grouped[region] === undefined) {
-        grouped[region] = [];
-      }
-      grouped[region].push(item);
-    }
-
-    const lists: BrowseList[] = Object.entries(grouped).map(([regionName, items]) => ({
-      title: regionName,
-      availableListViews: ['grid', 'list'],
-      items
-    }));
-
-    return {
-      navigation: {
-        lists
-      },
-      uri: resultUri
-    };
+    return this.browseView.timeFreeStations(await this.#getVisibleStations(), mode);
   }
 
   /**
-   * 指定局のタイムフリー番組表を日付ごとにグループ化したBrowse画面用データに変換して返す。
-   * 前週/前日/次週/翌日への日送りナビゲーションを先頭・末尾に付与し、各番組のタイトルには
-   * 放送状態アイコン(★放送中/⬜︎配信前/▷タイムフリー再生可能)を付与する。
+   * 指定局のタイムフリー番組表を返す。
    * @param stationId 局ID。
    * @param opts `isToday`指定時は当日分のみ、`ft`/`to`(`'yyyyMMdd'`)指定時はその範囲、
    *   いずれも未指定なら`programPeriodFrom`/`programPeriodTo`設定から算出した範囲を表示する。
@@ -1008,10 +690,6 @@ export default class RadioController {
     this.logger.info('RCT_I007', stationId);
 
     const stationInfo = this.radikoService?.stations.get(stationId);
-    let stationName = stationInfo?.name;
-    if (stationName === undefined) {
-      stationName = stationId;
-    }
 
     const today = getCurrentRadioDate();
     let fromDateOnly: string;
@@ -1052,85 +730,9 @@ export default class RadioController {
       programs.push(...programById.values());
     }
 
-    const currentRadioTime = getCurrentRadioTime();
-
-    const buildPlayUri = (ft: string, tt: string): string => {
-      const playUrl = new URL(`http://localhost:${this.port}/radiko/play/${stationId}`);
-      playUrl.searchParams.set('ft', ft);
-      playUrl.searchParams.set('to', tt);
-      return playUrl.toString();
-    };
-
-    const dayLists: BrowseList[] = [];
-    for (let dateOnly = fromDateOnly; dateOnly <= toDateOnly; dateOnly = addDaysToDateOnly(dateOnly, 1)) {
-      const items: BrowseItem[] = programs
-        .filter((program) => parseRadioTime(program.ft).date === dateOnly)
-        .sort((a, b) => (a.ft < b.ft ? -1 : 1))
-        .map((program) => {
-          const status = getProgramTimeStatus(program.ft, program.tt, currentRadioTime);
-          const icon = status === 'live' ? '★' : status === 'future' ? '⬜︎' : '▷';
-          const t0 = formatHourMinute(program.ft);
-          const t1 = formatHourMinute(program.tt);
-
-          const item: BrowseItem = {
-            service: this.serviceName,
-            type: 'song',
-            title: `${icon} ${t0}-${t1} ${program.title}`,
-            album: this.#formatPerformer(program.pfm),
-            artist: stationName,
-            albumart: this.selectAlbumart(stationInfo?.bannerUrl, stationInfo?.logoUrl, program.img),
-            uri: buildPlayUri(program.ft, program.tt),
-            time: program.ft,
-            duration: getTimeSpan(formatTimeString(program.ft), formatTimeString(program.tt)),
-            samplerate: '',
-            bitdepth: 0,
-            channels: 0
-          };
-          if (this.timeFreeBrowseMode === 'type2') {
-            // 直接再生ではなく番組情報モーダルを経由させる
-            item.type = 'radio-category';
-            item.uri = `radiko/proginfo/${stationId}?ft=${program.ft}&to=${program.tt}`;
-          }
-          return item;
-        });
-
-      let title = formatDateOnly(dateOnly, messageCatalog.get('BROWSE_DATE_FORMAT'), messageCatalog.get('BROWSE_WEEKDAYS').split(','));
-      if (dateOnly === today) {
-        title += messageCatalog.get('BROWSE_BUTTON_TODAY');
-      }
-      dayLists.push({ title, availableListViews: ['list'], items });
-    }
-
-    const buildNavItem = (title: string, ft: string, to: string): BrowseItem => ({
-      service: this.serviceName,
-      type: 'item-no-menu',
-      title,
-      uri: `radiko/timetable/${stationId}?ft=${ft}&to=${to}`,
+    return this.browseView.timetable({
+      stationId, stationInfo, programs, fromDate: fromDateOnly, toDate: toDateOnly, today, currentRadioTime: getCurrentRadioTime(),
     });
-
-    const prevWeekNav: BrowseList = {
-      title: '<<',
-      availableListViews: ['list'],
-      items: [
-        buildNavItem(messageCatalog.get('BROWSE_BUTTON_PREV_WEEK'), addDaysToDateOnly(fromDateOnly, -7), addDaysToDateOnly(toDateOnly, -7)),
-        buildNavItem(messageCatalog.get('BROWSE_BUTTON_PREV_DAY'), addDaysToDateOnly(fromDateOnly, -1), addDaysToDateOnly(fromDateOnly, -1)),
-      ],
-    };
-    const nextWeekNav: BrowseList = {
-      title: '>>',
-      availableListViews: ['list'],
-      items: [
-        buildNavItem(messageCatalog.get('BROWSE_BUTTON_NEXT_DAY'), addDaysToDateOnly(toDateOnly, 1), addDaysToDateOnly(toDateOnly, 1)),
-        buildNavItem(messageCatalog.get('BROWSE_BUTTON_NEXT_WEEK'), addDaysToDateOnly(fromDateOnly, 7), addDaysToDateOnly(toDateOnly, 7)),
-      ],
-    };
-
-    return {
-      navigation: {
-        lists: [prevWeekNav, ...dayLists, nextWeekNav]
-      },
-      uri: `radiko/timetable/${stationId}`
-    };
   }
 
   /**
@@ -1147,9 +749,9 @@ export default class RadioController {
       return null;
     }
     if (timeFreeQuery !== undefined) {
-      return this.#buildTimeFreeTrackMeta(stationId, stationInfo, timeFreeQuery);
+      return this.browseView.timeFreeTrackMeta(stationInfo, timeFreeQuery, await this.#findTimeFreeProgram(stationId, timeFreeQuery.ft));
     }
-    return this.#buildTrackMeta(stationId, stationInfo);
+    return this.browseView.liveTrackMeta(stationInfo.name, stationInfo, await this.programService?.getCurProgram(stationId));
   }
 
   /**
@@ -1164,11 +766,6 @@ export default class RadioController {
     const meta = await this.getTrackMeta(stationId, timeFreeQuery);
     if (meta === null) {
       return null;
-    }
-    const playUrl = new URL(`http://localhost:${this.port}/radiko/play/${stationId}`);
-    if (timeFreeQuery !== undefined) {
-      playUrl.searchParams.set('ft', timeFreeQuery.ft);
-      playUrl.searchParams.set('to', timeFreeQuery.to);
     }
     // 番組詳細(HTML)はBrowse一覧等では使わない大きめのデータのため、TrackMetaには含めず
     // モーダル表示用にここだけで個別に取得する。
@@ -1188,7 +785,7 @@ export default class RadioController {
       album: meta.album,
       artist: meta.artist,
       albumart: meta.albumart,
-      uri: playUrl.toString(),
+      uri: this.browseView.buildPlayUri(stationId, timeFreeQuery),
       info,
     };
   }
@@ -1210,7 +807,7 @@ export default class RadioController {
     if (root !== 'radiko' || stationId === undefined || ['proginfo', 'timetable', 'timetable_today'].includes(page) === false) {
       return null;
     }
-    const playUri = `http://localhost:${this.port}/radiko/play/${stationId}`;
+    const playUri = this.browseView.buildPlayUri(stationId);
     // 番組表のft/toは表示期間(日付のみ)で番組の放送区間ではないため、番組情報のものだけを引き継ぐ
     return page === 'proginfo' && queryStr !== undefined ? `${playUri}?${queryStr}` : playUri;
   }
@@ -1290,102 +887,6 @@ export default class RadioController {
     }
     const programs = await this.programService?.getStationProgramsForDate(stationId, parseRadioTime(ft).date);
     return programs?.find((candidate) => candidate.ft === ft);
-  }
-
-  /**
-   * 指定局・指定区間のタイムフリー番組情報を組み立てる。サーバーからも該当番組を取得できない場合は
-   * タイトル等を空のまま返す(URIのft/toから放送時間だけは表示できるようにする)。
-   * @param stationId 局ID。
-   * @param stationInfo 局情報(局名・エリア名などの表示に使う)。
-   * @param query 番組の放送区間。
-   */
-  async #buildTimeFreeTrackMeta(stationId: string, stationInfo: StationInfo, query: TimeFreeQuery): Promise<TrackMeta> {
-    const program = await this.#findTimeFreeProgram(stationId, query.ft);
-    let title = '';
-    let album = '';
-    let img = '';
-    if (program !== undefined) {
-      title = program.title;
-      album = program.pfm;
-      img = program.img;
-    }
-    const albumart = this.selectAlbumart(stationInfo.bannerUrl, stationInfo.logoUrl, img);
-    const artist = this.#buildStationTimeLabel(stationInfo.name, query.ft, query.to, messageCatalog.get('PLAYBACK_STATUS_TIMEFREE'), true);
-    return { title, album: this.#formatPerformer(album), artist, albumart };
-  }
-
-  /**
-   * 「放送局 - [日付]時刻 (Live/TimeFree)」の統一形式でartist表示文字列を組み立てる。
-   * 従来ライブは「局名 / 時刻」、タイムフリーは「エリア名 / 局名 日付時刻」と表記がばらついて
-   * いたため、artist表示を使う箇所(再生画面・番組表・お気に入り等)すべてでこれに揃える。
-   * @param stationName 局名。
-   * @param ft 番組の放送開始時刻(ラジオ時間表記)。
-   * @param tt 番組の放送終了時刻(ラジオ時間表記)。
-   * @param statusLabel `messageCatalog.get('PLAYBACK_STATUS_LIVE'/'PLAYBACK_STATUS_TIMEFREE')`の値(例: `'(Live)'`)。
-   * @param includeDate trueなら日付も含める(タイムフリー用)。ライブはfalse(放送中で日付は自明なため)。
-   */
-  #buildStationTimeLabel(stationName: string, ft: string, tt: string, statusLabel: string, includeDate: boolean): string {
-    const timePart = includeDate
-      ? formatRadioTimeRange(ft, tt, this.timeFormat)
-      : formatRadioTimeRangeTimeOnly(ft, tt, this.timeFormat);
-    return `${stationName} - ${timePart} ${statusLabel}`;
-  }
-
-  /**
-   * 出演者名(pfm)が未設定の番組向けに、空文字列の代わりに半角スペースを返す。
-   * 空文字列のままだとBrowse一覧・再生画面でその項目だけ表示行が詰まって見えるため。
-   * @param pfm 出演者名(未取得の場合はundefined、情報が無い番組は空文字列)。
-   */
-  #formatPerformer(pfm: string | undefined): string {
-    return pfm !== undefined && pfm !== '' ? pfm : ' ';
-  }
-
-  /**
-   * 指定局の現在のトラック情報(タイトル・パーソナリティ名・表示用アーティスト文字列・アルバムアート)を組み立てる。
-   * radioStations()とgetTrackMeta()の両方から共通で使う。
-   * @param stationId 局ID。
-   * @param stationInfo 局情報(局名・エリア名などの表示に使う)。
-   */
-  async #buildTrackMeta(stationId: string, stationInfo: StationInfo): Promise<TrackMeta> {
-    const progData = await this.programService?.getCurProgram(stationId);
-    let title = '';
-    let album = '';
-    let progImg = '';
-    let artist = `${stationInfo.name} ${messageCatalog.get('PLAYBACK_STATUS_LIVE')}`;
-    if (progData !== undefined) {
-      title = progData.title;
-      album = progData.pfm;
-      progImg = progData.img;
-      artist = this.#buildStationTimeLabel(stationInfo.name, progData.ft, progData.tt, messageCatalog.get('PLAYBACK_STATUS_LIVE'), false);
-    }
-    const albumart = this.selectAlbumart(stationInfo.bannerUrl, stationInfo.logoUrl, progImg);
-    return { title, album: this.#formatPerformer(album), artist, albumart };
-  }
-
-  /**
-   * 設定(`albumartType`)に応じてアルバムアートのURLを選択する。いずれも空の場合はデフォルトアイコンを返す。
-   * @param banner 局バナー画像URL。
-   * @param logo 局ロゴ画像URL(ローカルキャッシュ済みのURLを想定)。
-   * @param progImg 番組画像URL。
-   */
-  private selectAlbumart(banner: string | undefined, logo: string | undefined, progImg: string | undefined): string {
-    let result: string | undefined;
-    switch (this.albumartType) {
-      case 'type2':
-        result = logo;
-        break;
-      case 'type3':
-        result = progImg || logo;
-        break;
-      case 'type1':
-      default:
-        result = banner;
-        break;
-    }
-    if (result === undefined || result === '') {
-      return '/albumart?sourceicon=music_service/jp_radio/assets/images/app_radiko.svg';
-    }
-    return result;
   }
 
   /**
@@ -1629,7 +1130,6 @@ export default class RadioController {
       // (自分のエリアだけだとBAYFM78/NACK5/YFMのような他エリアの局の番組情報が取れないため)
       const stationAreaIds = Array.from(new Set(Array.from(stationsMap.values()).map((s) => s.areaId)));
       const areaIds = resolveAreaIds(myAreaId, stationAreaIds, this.radikoAreaIds);
-      //const areaIds = new Array('JP13', 'JP27') // デバッグ用(東京/大阪だけ)
 
       const updateStartTime = new Date();
       const failedAreaIds = await programService.updatePrograms(areaIds, stationsMap, whenBoot);

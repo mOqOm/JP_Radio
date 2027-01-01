@@ -4,6 +4,7 @@ import libQ from 'kew';
 import VConf from 'v-conf';
 import RadioController from '@/controllers/radio-controller';
 import { BrowseResult } from '@/models/browse-result-model';
+import { buildProgInfoModal } from '@/views/prog-info-view';
 import { createLoginAccount } from '@/logic/login-account';
 import { messageCatalog } from '@/utils/message-catalog';
 import { I18N_DIR, UI_CONFIG_PATH, ASSETS_IMAGES_DIR } from '@/utils/plugin-paths';
@@ -11,7 +12,7 @@ import type { TimeFreeQuery } from '@/models/time-free-query-model';
 import type { ProgInfoData } from '@/models/prog-info-model';
 import { AREA_KANJI, AREA_REGIONS } from '@/consts/area-name';
 import { LoggerEx } from '@/utils/logger';
-import { getCurrentRadioTime, getCurrentRadioDate, getProgramTimeStatus, parseRadioTime, addDaysToDateOnly, setRadioDelay } from '@/utils/radio-time';
+import { getCurrentRadioTime, getCurrentRadioDate, getProgramTimeStatus, parseRadioTime, setRadioDelay } from '@/utils/radio-time';
 
 export = ControllerJpRadio;
 
@@ -598,46 +599,36 @@ class ControllerJpRadio {
       UI_CONFIG_PATH
     )
       .then(async (uiconf: any) => {
-        const servicePort = this.config!.get('servicePort');
-        const networkDelay = this.getConfigNumber('networkDelay', 20);
         const radikoUser = this.config!.get('radikoUser');
         const radikoPass = this.config!.get('radikoPass');
+        // UIConfig.jsonの並び順に依存しないよう、idで項目を探す
+        const findSection = (sectionId: string): any => uiconf.sections?.find((section: any) => section.id === sectionId);
+        const updateContent = (sectionId: string, contentId: string, update: (content: any) => void): void => {
+          const content = findSection(sectionId)?.content?.find((item: any) => item.id === contentId);
+          if (content !== undefined) {
+            update(content);
+          }
+        };
+        const setValue = (sectionId: string, contentId: string, value: unknown): void =>
+          updateContent(sectionId, contentId, (content) => { content.value = value; });
+        const setSelect = (sectionId: string, contentId: string, value: string): void =>
+          updateContent(sectionId, contentId, (content) => this.populateSelectValue(content, value));
 
-        if (uiconf.sections?.[0]?.content?.[0] !== undefined) {
-          uiconf.sections[0].content[0].value = servicePort;
-        }
-        if (uiconf.sections?.[0]?.content?.[1] !== undefined) {
-          uiconf.sections[0].content[1].value = networkDelay;
-        }
-        if (uiconf.sections?.[1]?.content?.[0] !== undefined) {
-          uiconf.sections[1].content[0].value = radikoUser;
-        }
-        if (uiconf.sections?.[1]?.content?.[1] !== undefined) {
-          uiconf.sections[1].content[1].value = radikoPass;
-        }
-        if (uiconf.sections?.[2]?.content?.[0] !== undefined) {
-          this.populateSelectValue(uiconf.sections[2].content[0], this.config!.get('browseMode1'));
-        }
-        if (uiconf.sections?.[2]?.content?.[1] !== undefined) {
-          this.populateSelectValue(uiconf.sections[2].content[1], this.config!.get('browseMode2'));
-        }
-        if (uiconf.sections?.[3]?.content?.[0] !== undefined) {
-          this.populateSelectValue(uiconf.sections[3].content[0], this.config!.get('tempo'));
-        }
-        if (uiconf.sections?.[4]?.content?.[0] !== undefined) {
-          this.populateSelectValue(uiconf.sections[4].content[0], this.config!.get('albumartType') || 'type3');
-        }
-        if (uiconf.sections?.[5]?.content?.[0] !== undefined) {
-          uiconf.sections[5].content[0].value = this.getConfigNumber('programPeriodFrom', 7);
-        }
-        if (uiconf.sections?.[5]?.content?.[1] !== undefined) {
-          uiconf.sections[5].content[1].value = this.getConfigNumber('programPeriodTo', 0);
-        }
-        if (uiconf.sections?.[5]?.content?.[2] !== undefined) {
-          this.populateSelectValue(uiconf.sections[5].content[2], this.config!.get('timeFormat') || 'yyyy/MM/dd HH:mm-HH:mm');
-        }
-        if (uiconf.sections?.[6] !== undefined && radikoUser !== '' && radikoPass !== '') {
-          await this.populateRadikoAreasSection(uiconf.sections[6]);
+        setValue('network', 'servicePort', this.config!.get('servicePort'));
+        setValue('network', 'networkDelay', this.getConfigNumber('networkDelay', 20));
+        setValue('radiko_account', 'radikoUser', radikoUser);
+        setValue('radiko_account', 'radikoPass', radikoPass);
+        setSelect('browse_mode', 'browseMode1', this.config!.get('browseMode1'));
+        setSelect('browse_mode', 'browseMode2', this.config!.get('browseMode2'));
+        setSelect('time_free_playback', 'tempo', this.config!.get('tempo'));
+        setSelect('albumart', 'albumartType', this.config!.get('albumartType') || 'type3');
+        setValue('timetable_display', 'programPeriodFrom', this.getConfigNumber('programPeriodFrom', 7));
+        setValue('timetable_display', 'programPeriodTo', this.getConfigNumber('programPeriodTo', 0));
+        setSelect('timetable_display', 'timeFormat', this.config!.get('timeFormat') || 'yyyy/MM/dd HH:mm-HH:mm');
+
+        const areasSection = findSection('radiko_areas');
+        if (areasSection !== undefined && radikoUser !== '' && radikoPass !== '') {
+          await this.populateRadikoAreasSection(areasSection);
         }
 
         defer.resolve(uiconf);
@@ -771,83 +762,12 @@ class ControllerJpRadio {
   }
 
   /**
-   * 番組情報モーダルを表示する。「再生」「キューに追加」ボタンは{@link playFromProgInfoModal}/
-   * {@link addQueueFromProgInfoModal}を`callMethod`で呼び出し、`data`(explodeUriと同形式)をそのまま渡す。
+   * 番組情報モーダルを表示する。
    * @param data モーダルに表示する番組情報(再生キューへそのまま渡せる形式)。
    */
   private showProgInfoModal(data: ProgInfoData): void {
-    let message = `<div>${data.artist}</div>`;
-    if (data.album !== '') {
-      message += `<div>${messageCatalog.get('PROGINFO_PERFORMER')}${data.album}</div>`;
-    }
-    if (data.info !== '') {
-      message += data.info;
-    }
-    const modalMessage = {
-      title: messageCatalog.get('PROGINFO_PROG_INFO') + data.title,
-      message,
-      size: 'lg',
-      buttons: [
-        {
-          name: messageCatalog.get('PROGINFO_PLAY'),
-          class: 'btn btn-info',
-          emit: 'callMethod',
-          payload: {
-            endpoint: `music_service/${this.serviceName}`,
-            method: 'playFromProgInfoModal',
-            data
-          }
-        },
-        {
-          name: messageCatalog.get('PROGINFO_ADD_TO_QUEUE'),
-          class: 'btn btn-info',
-          emit: 'callMethod',
-          payload: {
-            endpoint: `music_service/${this.serviceName}`,
-            method: 'addQueueFromProgInfoModal',
-            data
-          }
-        },
-        {
-          name: messageCatalog.get('PROGINFO_ADD_TO_FAVOURITES'),
-          class: 'btn btn-info',
-          emit: 'callMethod',
-          payload: {
-            endpoint: `music_service/${this.serviceName}`,
-            method: 'addFavouriteFromProgInfoModal',
-            data
-          }
-        },
-        {
-          name: this.commandRouter.getI18nString('COMMON.CLOSE'),
-          class: 'btn btn-warning',
-          emit: 'closeModals',
-          payload: ''
-        }
-      ]
-    };
-
-    // タイムフリー番組(?ft=&to=付き)のみ、放送状態に応じて再生系ボタンを出し分ける
-    const [, queryStr] = data.uri.split('?');
-    if (queryStr !== undefined) {
-      const params = new URLSearchParams(queryStr);
-      const ft = params.get('ft');
-      const to = params.get('to');
-      if (ft !== null && to !== null) {
-        const currentRadioTime = getCurrentRadioTime();
-        const farFutureCutoffDate = addDaysToDateOnly(parseRadioTime(currentRadioTime).date, 7);
-        if (parseRadioTime(ft).date > farFutureCutoffDate) {
-          // 7日以上先の番組は再生/キュー/お気に入りボタンを全て非表示
-          modalMessage.buttons.splice(0, 3);
-        } else if (getProgramTimeStatus(ft, to, currentRadioTime) === 'future') {
-          // 配信前(まだ放送されていない)の場合のみ再生/キューボタンを非表示。
-          // 放送中(追っかけ再生)は動作確認済みのため、放送中・放送終了後はどちらも再生可能として扱う。
-          modalMessage.buttons.splice(0, 2);
-        }
-      }
-    }
-
-    this.commandRouter.broadcastMessage('openModal', modalMessage);
+    const closeLabel = this.commandRouter.getI18nString('COMMON.CLOSE');
+    this.commandRouter.broadcastMessage('openModal', buildProgInfoModal(data, this.serviceName, closeLabel, getCurrentRadioTime()));
   }
 
   /**

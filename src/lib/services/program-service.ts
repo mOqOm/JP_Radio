@@ -156,6 +156,41 @@ export default class ProgramService {
   }
 
   /**
+   * 番組表XMLの`<progs>`要素(1局分)を変換し、DBへ反映する。
+   * @param stationId 局ID。
+   * @param progsElement パース済みの`<progs>`要素(1日分、または複数日分の配列)。
+   * @returns 変換した全番組。
+   */
+  private async parseAndStorePrograms(stationId: string, progsElement: any): Promise<RadikoProgramData[]> {
+    const allPrograms: RadikoProgramData[] = [];
+    for (const block of toArray(progsElement)) {
+      const progs = toArray(block?.prog);
+      if (progs.length === 0) {
+        continue;
+      }
+      // 1日の最初の番組の日付が、その日のラジオ日付になる
+      const radioDate = parseRadioTime(progs[0]['@ft']).date;
+      const programs = progs.map((prog): RadikoProgramData => {
+        const ft = toRadioTime(prog['@ft'], radioDate);
+        return {
+          station: stationId,
+          // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始日時(yyyyMMddHHmm)を付加して一意にする)
+          id: stationId + prog['@id'] + ft.slice(0, 12),
+          ft,
+          tt: toRadioTime(prog['@to'], radioDate),
+          title: prog['title'],
+          pfm: prog['pfm'] ?? '',
+          img: prog['img'],
+          info: prog['info'] ?? '',
+        };
+      });
+      await this.replaceDailyPrograms(stationId, radioDate, programs);
+      allPrograms.push(...programs);
+    }
+    return allPrograms;
+  }
+
+  /**
    * 指定エリア群の番組表XML(`PROG_DATE_AREA_URL`)を並列(最大5並列)で取得し、DBへ格納する。
    * 全国広域局(RN1/RN2/JOAK-FM)は`JP13`のみで処理し、NHK地方局(JO**)はエリアフリー局と
    * 重複しないよう1度だけ処理することで、同一番組の多重登録を防いでいる。
@@ -211,35 +246,7 @@ export default class ProgramService {
               doneAreaFree.add(stationId);
             }
 
-            const progRaw = stationData.progs?.prog;
-            if (progRaw === undefined) {
-              continue;
-            }
-
-            const progs = toArray(progRaw);
-            const today = parseRadioTime(progs[0]['@ft']).date;
-            const programs: RadikoProgramData[] = [];
-            for (const prog of progs) {
-              let pfm = prog['pfm'];
-              if (pfm === undefined) {
-                pfm = '';
-              }
-              const ft = toRadioTime(prog['@ft'], today);
-              const program: RadikoProgramData = {
-                // FM802対策
-                station: String(stationId),
-                // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始日時(yyyyMMddHHmm)を付加して一意にする)
-                id: stationId + prog['@id'] + ft.slice(0, 12),
-                ft,
-                tt: toRadioTime(prog['@to'], today),
-                title: prog['title'],
-                pfm,
-                img: prog['img'],
-                info: prog['info'] ?? '',
-              };
-              programs.push(program);
-            }
-            await this.replaceDailyPrograms(stationId, today, programs);
+            await this.parseAndStorePrograms(stationId, stationData.progs);
           }
         } catch (error: any) {
           this.logger.error('PRG_E006', areaId, error);
@@ -289,36 +296,7 @@ export default class ProgramService {
       const stations = toArray(xmlData?.radiko?.stations?.station);
 
       for (const stationData of stations) {
-        const progsBlocks = toArray(stationData.progs);
-        for (const block of progsBlocks) {
-          const progs = toArray(block?.prog);
-          if (progs.length === 0) {
-            continue;
-          }
-          const today = parseRadioTime(progs[0]['@ft']).date;
-          const dailyPrograms: RadikoProgramData[] = [];
-          for (const prog of progs) {
-            let pfm = prog['pfm'];
-            if (pfm === undefined) {
-              pfm = '';
-            }
-            const ft = toRadioTime(prog['@ft'], today);
-            const program: RadikoProgramData = {
-              station: String(stationId),
-              // 同一progId対策(TBS等の長時間番組は1時間ごとに区切られるが@idが同一のため、放送開始日時(yyyyMMddHHmm)を付加して一意にする)
-              id: stationId + prog['@id'] + ft.slice(0, 12),
-              ft,
-              tt: toRadioTime(prog['@to'], today),
-              title: prog['title'],
-              pfm,
-              img: prog['img'],
-              info: prog['info'] ?? '',
-            };
-            dailyPrograms.push(program);
-          }
-          await this.replaceDailyPrograms(stationId, today, dailyPrograms);
-          programs.push(...dailyPrograms);
-        }
+        programs.push(...await this.parseAndStorePrograms(stationId, stationData.progs));
       }
     } catch (error: any) {
       this.logger.error('PRG_E008', stationId, date, error);

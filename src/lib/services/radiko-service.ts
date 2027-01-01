@@ -442,30 +442,6 @@ export default class RadikoService {
   }
 
   /**
-   * 局IDから表示用の局名(日本語)を取得する。
-   * @param stationId 局ID。
-   */
-  async getStationName(stationId: string): Promise<string> {
-    let name = this.stations?.get(stationId)?.name;
-    if (name === undefined) {
-      name = '';
-    }
-    return name;
-  }
-
-  /**
-   * 局IDからアスキー名(英語表記)を取得する。
-   * @param stationId 局ID。
-   */
-  async getStationAsciiName(stationId: string): Promise<string> {
-    let asciiName = this.stations?.get(stationId)?.asciiName;
-    if (asciiName === undefined) {
-      asciiName = '';
-    }
-    return asciiName;
-  }
-
-  /**
    * 指定局のライブストリームURLを解決し、ffmpegでAAC(ADTS)に変換しながらstdoutへ流すプロセスを起動する。
    * トークン取得・プレイリスト解決に失敗した場合は`MAX_RETRY_COUNT`回までトークンを取り直して再試行する。
    * @param station 局ID。
