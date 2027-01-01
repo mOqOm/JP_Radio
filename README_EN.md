@@ -58,6 +58,9 @@ Japanese radio relay server for Volumio4
 + 2027/01/01 Fixed stations sometimes missing from the Volumio search results when radiko responded slowly
 + 2027/01/01 Fixed Volumio not being notified when uninstallation had finished
 + 2027/01/01 Added the plugin manifest (volumio-plugin.json) and an icon of the required size, following the official Volumio plugin rules
++ 2027/01/01 Fixed stations outside your area, which free members cannot play, being listed when logged in with a free account
++ 2027/01/01 The settings page now shows the account you are logged in with and its member type
++ 2027/01/01 The radiko password is now stored encrypted (an existing one is converted automatically) and is no longer sent to the settings page
 
 ### version 4.1.0(2026/07/25)
 + 2026/07/25 Grouped the Time-Free timetable by date, with prev-week/prev-day/next-day/next-week navigation and on-air status icons (★on air/⬜︎not yet aired/▷playable)

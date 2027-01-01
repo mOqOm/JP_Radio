@@ -114,9 +114,22 @@ export default class RadikoService {
     return loginAccount !== null && this.loginRejected === false && this.stationsFetchedWithLogin === false;
   }
 
-  /** ログインできているかどうか。 */
-  get isLoggedIn(): boolean {
-    return this.loginState !== null;
+  /** ログイン中の会員種別(例: `Free`、`AreaFree`)。未ログインならnull。 */
+  get memberType(): string | null {
+    return this.loginState?.member_type.type ?? null;
+  }
+
+  /** アカウントを拒否されたかどうか。 */
+  get isLoginRejected(): boolean {
+    return this.loginRejected;
+  }
+
+  /**
+   * 自分のエリア以外の局も聴けるかどうか。無料会員は、ログインしていても未ログインと同じく自分のエリアの局しか聴けない。
+   * それ以外の種別は、聴ける局を誤って隠さないよう、聴けるものとして扱う。
+   */
+  get canUseAllAreas(): boolean {
+    return this.memberType !== null && this.memberType.toLowerCase() !== 'free';
   }
 
   /**
@@ -128,10 +141,11 @@ export default class RadikoService {
 
   /**
    * 自身のエリアID(例: `JP13`)と会員種別(`AreaFree`など)を`/`区切りで返す。
+   * 自分のエリアの局しか聴けない場合(未ログイン、無料会員)は、会員種別を空にする。
    */
   async getMyAreaId(): Promise<string> {
     let memberType: string;
-    if (this.loginState !== null) {
+    if (this.loginState !== null && this.canUseAllAreas === true) {
       memberType = this.loginState.member_type.type;
     } else {
       memberType = '';
@@ -300,9 +314,9 @@ export default class RadikoService {
               stations: parsed.stations.station.map((s: any) => s.id),
             });
           } catch (error: any) {
-            // 未ログインでは自エリアの局しか表示できず局一覧が空になるため、全体の失敗として扱う。
+            // 未ログインや無料会員では自エリアの局しか表示できず局一覧が空になるため、全体の失敗として扱う。
             // それ以外は1エリアの失敗で全局が使えなくなるのを避け、取れたエリアだけで続行する。
-            if (areaId === this.areaId && this.loginState === null) {
+            if (areaId === this.areaId && this.canUseAllAreas === false) {
               throw error;
             }
             this.logger.error('RDK_E012', areaId, error);
@@ -333,7 +347,7 @@ export default class RadikoService {
           areaKanji = areaName;
         }
 
-        if (this.loginState !== null || allowedStations.includes(id)) {
+        if (this.canUseAllAreas === true || allowedStations.includes(id)) {
           // 'TBS'
           const stationInfo: StationInfo = {
             // '関東'
@@ -590,7 +604,7 @@ export default class RadikoService {
       const res = await httpClient.get(format(STATION_STREAM_XML_URL, station));
       const parsed = xmlParser.parse(res.body);
       const rawEntries = parsed?.urls?.url;
-      const chosen = selectLiveEntry(rawEntries, this.loginState !== null);
+      const chosen = selectLiveEntry(rawEntries, this.canUseAllAreas);
 
       const createUrl = chosen?.playlist_create_url;
       if (createUrl === undefined) {
@@ -619,7 +633,7 @@ export default class RadikoService {
       const res = await httpClient.get(format(STATION_STREAM_XML_URL, station));
       const parsed = xmlParser.parse(res.body);
       const rawEntries = parsed?.urls?.url;
-      const chosen = selectLiveEntry(rawEntries, this.loginState !== null, '1');
+      const chosen = selectLiveEntry(rawEntries, this.canUseAllAreas, '1');
 
       const createUrl = chosen?.playlist_create_url;
       if (createUrl === undefined) {

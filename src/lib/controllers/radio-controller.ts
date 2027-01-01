@@ -37,6 +37,18 @@ const PROGRAM_UPDATE_TIMES = ['0500', '1100', '1700', '2300'];
 /** 再生開始から曲情報をVolumioへ反映するまでの待ち時間(msec)。 */
 const FIRST_STATE_PUSH_DELAY_MSEC = 3000;
 
+/** 会員種別の表示名を返す。知らない種別なら、radikoが返した名前をそのまま使う。 */
+function getMemberLabel(memberType: string): string {
+  switch (memberType.toLowerCase()) {
+    case 'free':
+      return messageCatalog.get('ACCOUNT_MEMBER_FREE');
+    case 'areafree':
+      return messageCatalog.get('ACCOUNT_MEMBER_AREAFREE');
+    default:
+      return memberType;
+  }
+}
+
 /**
  * RadikoストリーミングのためのExpress HTTPサーバ兼コントローラ。
  * {@link RadikoService}(Model)から局一覧・番組データを取得してVolumioのBrowse/再生用データに変換し、
@@ -71,6 +83,8 @@ export default class RadioController {
   private liveTracking = false;
   /** アカウントの切り替えの通し番号。途中で別のアカウントに変更された場合に、古い切り替えを打ち切るために使う。 */
   private accountSwitchId = 0;
+  /** アカウントの切り替え中(再試行の待ち時間を含む)かどうか。 */
+  private accountSwitching = false;
   private accountRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private programRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -218,6 +232,7 @@ export default class RadioController {
    */
   async updateLoginAccount(loginAccount: LoginAccount | null): Promise<void> {
     this.#cancelAccountSwitch();
+    this.accountSwitching = true;
     await this.#switchAccount(loginAccount, this.accountSwitchId, 0);
   }
 
@@ -234,8 +249,8 @@ export default class RadioController {
     if (switchId !== this.accountSwitchId) {
       return;
     }
-    const notify = (type: string, messageId: string): void =>
-      this.commandRouter.pushToastMessage(type, messageCatalog.get('APP_TITLE'), messageCatalog.get(messageId));
+    const notify = (type: string, messageId: string, ...args: string[]): void =>
+      this.commandRouter.pushToastMessage(type, messageCatalog.get('APP_TITLE'), messageCatalog.get(messageId, ...args));
     if (failed === true) {
       if (retryCount === 0) {
         notify('error', 'ACCOUNT_RETRYING');
@@ -248,21 +263,48 @@ export default class RadioController {
     }
 
     this.#clearInitRetry();
+    this.accountSwitching = false;
     this.loginAccount = loginAccount;
     radikoService.updatePort(this.port);
     this.radikoService = radikoService;
     if (loginAccount === null) {
       notify('success', 'ACCOUNT_CLEARED');
-    } else if (radikoService.isLoggedIn === true) {
-      notify('success', 'ACCOUNT_LOGGED_IN');
+    } else if (radikoService.memberType !== null) {
+      notify('success', 'ACCOUNT_LOGGED_IN', getMemberLabel(radikoService.memberType));
     } else {
       notify('error', 'ACCOUNT_REJECTED');
     }
     void this.#updatePrograms();
   }
 
+  /** 自分のエリア以外の局も聴ける会員としてログインしているかどうか。 */
+  get canUseAllAreas(): boolean {
+    return this.radikoService?.canUseAllAreas === true;
+  }
+
+  /**
+   * 設定画面に表示するログイン状態の文言を返す。
+   * @param mail 設定画面で保存されているアカウントのメールアドレス。
+   */
+  getLoginStatusText(mail: string): string {
+    const memberType = this.radikoService?.memberType ?? null;
+    if (this.accountSwitching === false) {
+      if (this.loginAccount === null) {
+        return messageCatalog.get('ACCOUNT_STATUS_NONE');
+      }
+      if (memberType !== null) {
+        return messageCatalog.get('ACCOUNT_STATUS_LOGGED_IN', mail, getMemberLabel(memberType));
+      }
+      if (this.radikoService?.isLoginRejected === true) {
+        return messageCatalog.get('ACCOUNT_STATUS_REJECTED', mail);
+      }
+    }
+    return messageCatalog.get('ACCOUNT_STATUS_CHECKING', mail);
+  }
+
   #cancelAccountSwitch(): void {
     this.accountSwitchId++;
+    this.accountSwitching = false;
     if (this.accountRetryTimer !== null) {
       clearTimeout(this.accountRetryTimer);
       this.accountRetryTimer = null;

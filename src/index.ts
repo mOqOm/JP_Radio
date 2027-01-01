@@ -7,6 +7,7 @@ import { buildProgInfoModal } from '@/views/prog-info-view';
 import { createLoginAccount } from '@/logic/login-account';
 import { messageCatalog } from '@/utils/message-catalog';
 import PluginConfig from '@/utils/plugin-config';
+import SecretStore from '@/utils/secret-store';
 import { I18N_DIR, UI_CONFIG_PATH, ASSETS_IMAGES_DIR } from '@/utils/plugin-paths';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
 import type { ProgInfoData } from '@/models/prog-info-model';
@@ -47,6 +48,8 @@ class ControllerJpRadio {
   private logger: LoggerEx;
   private configManager: any;
   private config: PluginConfig | null = null;
+  /** パスワードの暗号化に使う。{@link config}と同時に用意する。 */
+  private secretStore: SecretStore | null = null;
   /** 途中まで聴いた番組の再生位置の保存先(設定ファイルと同じ場所)。 */
   private historyPath: string | null = null;
   private readonly serviceName = 'jp_radio';
@@ -148,6 +151,38 @@ class ControllerJpRadio {
       }
     }
     return areaIds;
+  }
+
+  /**
+   * 保存済みのパスワードを読む。以前のバージョンが平文で保存していた場合は、暗号化して保存し直す。
+   * @returns 未設定、または復号できない場合は空文字。
+   */
+  private loadRadikoPass(): string {
+    const stored: string = this.config?.get('radikoPass') ?? '';
+    if (stored === '' || this.secretStore === null) {
+      return '';
+    }
+    try {
+      const radikoPass = this.secretStore.decrypt(stored);
+      if (SecretStore.isEncrypted(stored) === false) {
+        this.config?.set('radikoPass', this.secretStore.encrypt(stored));
+      }
+      return radikoPass;
+    } catch (error: any) {
+      this.logger.error('IDX_E018', error);
+      // 平文を読めたが暗号化し直せなかっただけなら、そのまま使う
+      return SecretStore.isEncrypted(stored) === true ? '' : stored;
+    }
+  }
+
+  /**
+   * 開いている設定画面に、最新のログイン状態を表示し直す。
+   */
+  private refreshSettingsPage(): void {
+    this.getUIConfig().then(
+      (uiconf) => this.commandRouter.broadcastMessage('pushUiConfig', uiconf),
+      () => undefined, // 失敗はgetUIConfigがログに残す
+    );
   }
 
   /**
@@ -281,17 +316,40 @@ class ControllerJpRadio {
       if (this.config === null) {
         return;
       }
-      if (this.config.get('radikoUser') === data.radikoUser && this.config.get('radikoPass') === data.radikoPass) {
+      const savedUser = this.config.get('radikoUser') ?? '';
+      const savedPass = this.loadRadikoPass();
+      const radikoUser = (data.radikoUser ?? '').trim();
+      let radikoPass = radikoUser === '' ? '' : data.radikoPass ?? '';
+      if (radikoUser !== '' && radikoPass === '') {
+        // 保存済みのパスワードは画面に表示しないため、空欄なら変更なしとして扱う
+        if (radikoUser !== savedUser || savedPass === '') {
+          this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ACCOUNT_PASSWORD_REQUIRED'));
+          return;
+        }
+        radikoPass = savedPass;
+      }
+      if (radikoUser === savedUser && radikoPass === savedPass) {
         return;
       }
-      this.config.set('radikoUser', data.radikoUser);
-      this.config.set('radikoPass', data.radikoPass);
+      let storedPass = '';
+      if (radikoPass !== '') {
+        try {
+          storedPass = this.secretStore!.encrypt(radikoPass);
+        } catch (error: any) {
+          // 平文では保存しない
+          this.logger.error('IDX_E018', error);
+          this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_GENERIC'));
+          return;
+        }
+      }
+      this.config.set('radikoUser', radikoUser);
+      this.config.set('radikoPass', storedPass);
       if (this.appRadio === null || this.appRadio.isListening === false) {
         this.pushSettingsSavedToast();
         return;
       }
       this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('ACCOUNT_CHECKING'));
-      void this.appRadio.updateLoginAccount(createLoginAccount(data.radikoUser, data.radikoPass));
+      void this.appRadio.updateLoginAccount(createLoginAccount(radikoUser, radikoPass)).then(() => this.refreshSettingsPage());
     });
   }
 
@@ -468,6 +526,7 @@ class ControllerJpRadio {
 
       const configFile = this.commandRouter.pluginManager.getConfigurationFile(this.context, 'config.json');
       this.historyPath = path.join(path.dirname(configFile), 'history.json');
+      this.secretStore = new SecretStore(path.join(path.dirname(configFile), 'secret.key'));
       this.config = new PluginConfig(configFile, (error) => this.logger.error('IDX_E016', error));
       defer.resolve();
     } catch (error: any) {
@@ -519,7 +578,7 @@ class ControllerJpRadio {
       this.mpdPlugin = this.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
 
       const radikoUser = this.config.get('radikoUser');
-      const radikoPass = this.config.get('radikoPass');
+      const radikoPass = this.loadRadikoPass();
       // 以前のバージョンで空欄を保存すると0になっていたため、範囲外なら初期値で起動する
       const servicePort = this.parseIntegerInput(this.config.get('servicePort'), SERVICE_PORT_RANGE) ?? DEFAULT_SERVICE_PORT;
       const liveBrowseMode = this.config.get('browseMode1');
@@ -636,7 +695,6 @@ class ControllerJpRadio {
     )
       .then(async (uiconf: any) => {
         const radikoUser = this.config!.get('radikoUser');
-        const radikoPass = this.config!.get('radikoPass');
         // UIConfig.jsonの並び順に依存しないよう、idで項目を探す
         const findSection = (sectionId: string): any => uiconf.sections?.find((section: any) => section.id === sectionId);
         const updateContent = (sectionId: string, contentId: string, update: (content: any) => void): void => {
@@ -653,7 +711,12 @@ class ControllerJpRadio {
         setValue('network', 'servicePort', this.config!.get('servicePort'));
         setValue('network', 'networkDelay', this.getConfigNumber('networkDelay', 20));
         setValue('radiko_account', 'radikoUser', radikoUser);
-        setValue('radiko_account', 'radikoPass', radikoPass);
+        // パスワードは、画面を開いた人に読み取られないよう渡さない
+        setValue('radiko_account', 'radikoPass', '');
+        const accountSection = findSection('radiko_account');
+        if (accountSection !== undefined && this.appRadio?.isListening === true) {
+          accountSection.description = this.appRadio.getLoginStatusText(radikoUser);
+        }
         setSelect('browse_mode', 'browseMode1', this.config!.get('browseMode1'));
         setSelect('browse_mode', 'browseMode2', this.config!.get('browseMode2'));
         setSelect('time_free_playback', 'tempo', this.config!.get('tempo'));
@@ -663,7 +726,7 @@ class ControllerJpRadio {
         setSelect('timetable_display', 'timeFormat', this.config!.get('timeFormat') || 'yyyy/MM/dd HH:mm-HH:mm');
 
         const areasSection = findSection('radiko_areas');
-        if (areasSection !== undefined && radikoUser !== '' && radikoPass !== '') {
+        if (areasSection !== undefined && this.appRadio?.canUseAllAreas === true) {
           await this.populateRadikoAreasSection(areasSection);
         }
 

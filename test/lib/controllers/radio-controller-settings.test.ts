@@ -93,13 +93,15 @@ describe('RadioControllerの設定の反映', () => {
     let finish!: () => void;
     init.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
     jest.spyOn(RadikoService.prototype, 'needsLoginRetry').mockReturnValue(false);
-    jest.spyOn(RadikoService.prototype, 'isLoggedIn', 'get').mockReturnValue(true);
+    jest.spyOn(RadikoService.prototype, 'memberType', 'get').mockReturnValue('Free');
     const updating = radio.updateLoginAccount(ACCOUNT);
     expect((radio as any).radikoService).toBe(before);
     finish();
     await updating;
     expect((radio as any).radikoService).not.toBe(before);
-    expect(toast).toHaveBeenLastCalledWith('success', expect.any(String), expect.stringContaining('ログインしました'));
+    expect(toast).toHaveBeenLastCalledWith('success', expect.any(String), expect.stringContaining('無料会員'));
+    expect(radio.getLoginStatusText('a@example.com')).toContain('a@example.com');
+    expect(radio.canUseAllAreas).toBe(false);
   });
 
   it('通信に失敗したら元のまま再試行を予約し、停止すると取り消す', async () => {

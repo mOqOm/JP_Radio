@@ -230,9 +230,20 @@ describe('設定の再起動無しの反映', () => {
 
   it('アカウントは変更された時だけ切り替え、空欄なら未ログインにする', async () => {
     const updateLoginAccount = jest.fn(async () => undefined);
-    const { controller } = create({ isListening: true, updateLoginAccount });
+    const { controller, set } = create({ isListening: true, updateLoginAccount });
+    jest.spyOn(controller as any, 'refreshSettingsPage').mockReturnValue(undefined);
+    (controller as any).secretStore = { decrypt: (value: string) => value, encrypt: (value: string) => `enc:v1:${value}` };
+    set.mockClear();
     await controller.saveRadikoAccount({ radikoUser: 'a', radikoPass: 'b' });
+    // 画面にはパスワードを渡していないため、空欄は変更なし
+    await controller.saveRadikoAccount({ radikoUser: 'a', radikoPass: '' });
+    // 別のアカウントにするには、パスワードが必要
+    await controller.saveRadikoAccount({ radikoUser: 'c', radikoPass: '' });
     expect(updateLoginAccount).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalledWith('radikoUser', expect.anything());
+    await controller.saveRadikoAccount({ radikoUser: 'c', radikoPass: 'd' });
+    expect(set.mock.calls.slice(-2)).toEqual([['radikoUser', 'c'], ['radikoPass', 'enc:v1:d']]);
+    expect(updateLoginAccount).toHaveBeenLastCalledWith({ mail: 'c', pass: 'd' });
     await controller.saveRadikoAccount({ radikoUser: '', radikoPass: '' });
     expect(updateLoginAccount).toHaveBeenCalledWith(null);
   });
@@ -298,6 +309,12 @@ describe('ControllerJpRadio.getUIConfig', () => {
     }
     return values;
   }
+
+  it('保存済みのパスワードは画面に渡さない', async () => {
+    settings.radikoPass = 'enc:v1:secret';
+    expect((await load(false)).radikoPass).toBe('');
+    settings.radikoPass = '';
+  });
 
   it.each([['UIConfig.jsonの並び順のまま', false], ['並び順を逆にしても', true]])('%s、保存済みの値が各項目に入る', async (_name, reorder) => {
     expect(await load(reorder)).toMatchObject(settings);

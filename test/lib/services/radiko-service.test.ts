@@ -142,6 +142,15 @@ describe('RadikoService.init (通信失敗時の続行・やり直し)', () => {
     radiko = new RadikoService(new LoggerEx({ info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Console), 9000);
   });
 
+  it('無料会員は、ログインしていても自エリアの局だけにする', async () => {
+    checkLogin = async () => ({ body: { member_type: { type: 'Free' } }, headers: {}, statusCode: 200 });
+    await radiko.init(acct);
+    expect(radiko.memberType).toBe('Free');
+    expect([...radiko.stations.keys()]).toEqual(['TBS', 'QRR']);
+    expect(await radiko.getMyAreaId()).toBe('JP13/');
+    expect(radiko.needsLoginRetry(acct)).toBe(false);
+  });
+
   it('自エリア以外の取得に失敗しても、取れたエリアで続行する', async () => {
     failingUrls = ['/list/JP1.xml', '/list/JP27.xml'];
     await radiko.init();
