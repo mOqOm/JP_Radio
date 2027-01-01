@@ -137,6 +137,18 @@ describe('ControllerJpRadio.saveNetworkSetting', () => {
   });
 });
 
+describe('MPDへ渡すURI', () => {
+  it('引用符とバックスラッシュをエスケープする', async () => {
+    const sendMpdCommand = jest.fn(async () => undefined);
+    const controller: any = new ControllerJpRadio({
+      coreCommand: { stateMachine: { setConsumeUpdateService: jest.fn() } }, logger: { info: jest.fn() },
+    });
+    controller.mpdPlugin = { sendMpdCommand };
+    await controller.clearAddPlayTrack({ uri: 'a\\"b' });
+    expect(sendMpdCommand).toHaveBeenCalledWith('add "a\\\\\\"b"', []);
+  });
+});
+
 describe('Volumioへの戻り値', () => {
   const create = (): any => new ControllerJpRadio({
     coreCommand: { pushToastMessage: jest.fn() }, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },

@@ -868,7 +868,7 @@ class ControllerJpRadio {
         }
       }
 
-      const safeUri = uri.replace(/"/g, '\\"');
+      const safeUri = uri.replace(/[\\"]/g, '\\$&');
       await this.mpdPlugin.sendMpdCommand('stop', []);
       await this.mpdPlugin.sendMpdCommand('clear', []);
       await this.mpdPlugin.sendMpdCommand(`add "${safeUri}"`, []);
