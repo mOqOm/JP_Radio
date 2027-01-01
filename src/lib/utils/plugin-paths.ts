@@ -1,12 +1,24 @@
+import fs from 'fs';
 import path from 'path';
 
 /**
- * プラグインのインストールルート(`dist/`と同階層。`i18n/`, `UIConfig.json`, `assets/`が配置される場所)。
- * このファイル自身の位置(コンパイル後は`dist/lib/utils/`、ts-node実行時は`src/lib/utils/`)を基準に
- * 3階層上をルートとして解決するため、呼び出し元のファイルがどの深さにあっても影響を受けない。
- * (`src/lib/utils`→プロジェクトルート、`dist/lib/utils`→`$PLUGIN_DIR`のいずれも3階層上で一致する)
+ * 指定ディレクトリから親へたどり、`UIConfig.json`があるディレクトリを返す。
+ * 配布物は`dist/index.js`の1ファイル、テスト時は`src/lib/utils/`と、このコードの置かれる深さが異なるため。
  */
-export const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
+function findPluginRoot(startDir: string): string {
+  let dir = startDir;
+  while (fs.existsSync(path.join(dir, 'UIConfig.json')) === false) {
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      throw new Error(`UIConfig.json not found above ${startDir}`);
+    }
+    dir = parent;
+  }
+  return dir;
+}
+
+/** プラグインのインストールルート(`i18n/`, `UIConfig.json`, `assets/`が配置される場所)。 */
+export const PLUGIN_ROOT = findPluginRoot(__dirname);
 
 /** `i18n/`ディレクトリへの絶対パス。 */
 export const I18N_DIR = path.join(PLUGIN_ROOT, 'i18n');

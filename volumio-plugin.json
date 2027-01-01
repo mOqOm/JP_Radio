@@ -1,0 +1,32 @@
+{
+  "id": "jp_radio",
+  "version": "4.1.1",
+  "type": "music_service",
+  "function": "jp-radio",
+  "title": "JP Radio",
+  "description": "Japanese radio relay server for Volumio4",
+  "icon": "fa-volume-up",
+  "changelog": "Search programs by title or performer, continue listening from where you stopped, and see the latest episode of favourite programs. All settings now apply without a restart. Smaller package, automatic recovery from network errors, and many bug fixes.",
+  "engines": {
+    "volumio": ">=4.119",
+    "api": "1"
+  },
+  "arch": [
+    "amd64",
+    "armhf"
+  ],
+  "permissions": [
+    "playback",
+    "browse-source",
+    "broadcast",
+    "ui:toast",
+    "ui:modal",
+    "plugin:music_service.mpd"
+  ],
+  "network": [
+    "radiko.jp",
+    "*.smartstream.ne.jp",
+    "*.radiko-cf.com"
+  ],
+  "license": "MIT"
+}

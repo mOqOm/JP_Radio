@@ -1,15 +1,14 @@
 import {
-  getCurrentDate,
+  getBroadcastDate,
   getCurrentRadioTime,
   getCurrentRadioDate,
   parseRadioTime,
-  cnvRadioTime,
+  toRadioTime,
   formatTimeString,
   formatHourMinute,
   toMinutePrecision,
   getTimeSpan,
-  isWithinTimeFreeWindow,
-  revCnvRadioTime,
+  fromRadioTime,
   addSecondsToTimeString,
 } from '@/utils/radio-time';
 
@@ -24,30 +23,30 @@ describe('parseRadioTime', () => {
   });
 });
 
-describe('cnvRadioTime', () => {
+describe('toRadioTime', () => {
   it('当日日付と一致する場合はそのまま', () => {
-    expect(cnvRadioTime('20250831120000', '20250831')).toBe('20250831120000');
+    expect(toRadioTime('20250831120000', '20250831')).toBe('20250831120000');
   });
 
   it('深夜0:00~5:00は前日日付+24時間表記になる', () => {
     // 2025/09/01 02:30:00 は「ラジオ日付」的には2025/08/31の26:30:00として扱う
-    expect(cnvRadioTime('20250901023000', '20250831')).toBe('20250831263000');
+    expect(toRadioTime('20250901023000', '20250831')).toBe('20250831263000');
   });
 });
 
-describe('revCnvRadioTime', () => {
+describe('fromRadioTime', () => {
   it('24時以降の表記を翌日の実時刻に戻す', () => {
-    expect(revCnvRadioTime('20250831263000')).toBe('20250901023000');
+    expect(fromRadioTime('20250831263000')).toBe('20250901023000');
   });
 
   it('23時台以前はそのまま(既に実時刻)', () => {
-    expect(revCnvRadioTime('20250831120000')).toBe('20250831120000');
+    expect(fromRadioTime('20250831120000')).toBe('20250831120000');
   });
 
-  it('cnvRadioTimeの逆変換になっている', () => {
+  it('toRadioTimeの逆変換になっている', () => {
     const original = '20250901023000';
-    const radioTime = cnvRadioTime(original, '20250831');
-    expect(revCnvRadioTime(radioTime)).toBe(original);
+    const radioTime = toRadioTime(original, '20250831');
+    expect(fromRadioTime(radioTime)).toBe(original);
   });
 });
 
@@ -93,23 +92,15 @@ describe('getTimeSpan', () => {
   });
 });
 
-describe('isWithinTimeFreeWindow', () => {
-  it('既に放送開始済みの番組はtrue', () => {
-    expect(isWithinTimeFreeWindow('20250831050000', '20250831120000')).toBe(true);
-  });
-
-  it('放送開始時刻と現在時刻が同じならtrue', () => {
-    expect(isWithinTimeFreeWindow('20250831120000', '20250831120000')).toBe(true);
-  });
-
-  it('まだ放送されていない(未来の)番組はfalse', () => {
-    expect(isWithinTimeFreeWindow('20250901050000', '20250831120000')).toBe(false);
-  });
-});
-
 describe('現在時刻系(形式のみ確認)', () => {
-  it('getCurrentDate: yyyyMMdd形式(8桁の数字)を返す', () => {
-    expect(getCurrentDate()).toMatch(/^\d{8}$/);
+  it.each([
+    ['2026-08-01T01:00:00+09:00', '20260731'],
+    ['2026-08-01T04:59:59+09:00', '20260731'],
+    ['2026-08-01T05:00:00+09:00', '20260801'],
+  ])('getBroadcastDate: %sの放送日は%s', (now, expected) => {
+    const spy = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(now));
+    expect(getBroadcastDate()).toBe(expected);
+    spy.mockRestore();
   });
 
   it('getCurrentRadioTime: yyyyMMddHHmmss形式(14桁の数字)を返す', () => {

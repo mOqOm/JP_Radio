@@ -12,7 +12,8 @@ module.exports = [
     languageOptions: {
       parser: tsParser,
       parserOptions: {
-        project: './tsconfig.json',
+        // test/も解析対象に含めるため、src/のみのtsconfig.jsonではなくこちらを使う
+        project: './tsconfig.test.json',
         tsconfigRootDir: __dirname,
       },
     },
@@ -20,6 +21,10 @@ module.exports = [
       '@typescript-eslint': tsPlugin,
     },
     rules: {
+      // varは使わず、再代入しない変数は必ずconstにする(再代入が必要な場合のみlet)
+      'no-var': 'error',
+      'prefer-const': 'error',
+
       '@typescript-eslint/naming-convention': [
         'error',
 

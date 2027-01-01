@@ -1,4 +1,43 @@
-import { messageCatalog } from '@/utils/message-catalog';
+import fs from 'fs';
+import path from 'path';
+import { MessageCatalog, messageCatalog } from '@/utils/message-catalog';
+
+describe('i18nの文言', () => {
+  const root = path.join(__dirname, '..', '..', '..');
+
+  it.each(['ja', 'en'])('コードで使うメッセージIDが、%sの文言にすべてある', (lang) => {
+    const catalog = new MessageCatalog(lang);
+    const sources = (fs.readdirSync(path.join(root, 'src'), { recursive: true }) as string[])
+      .filter((file) => file.endsWith('.ts'))
+      .map((file) => fs.readFileSync(path.join(root, 'src', file), 'utf8'));
+    const ids = sources.flatMap((source) => Array.from(
+      source.matchAll(/'([A-Z]{3}_[IWE]\d{3}|(?:BROWSE|PROGINFO|ERROR|WARNING|FAVOURITE|PLAYBACK|RESTART)_[A-Z_]+)'/g), (match) => match[1],
+    ));
+    expect(ids.length).toBeGreaterThan(50);
+    expect(ids.filter((id) => catalog.get(id).startsWith('[Unknown') === true)).toEqual([]);
+  });
+
+  it.each([
+    ['IDX', 'index.ts'],
+    ['RCT', 'lib/controllers/radio-controller.ts'],
+    ['RDK', 'lib/services/radiko-service.ts'],
+    ['PRG', 'lib/services/program-service.ts'],
+    ['SES', 'lib/services/stream-session-service.ts'],
+  ])('ログのID(%s_)は、命名規則どおり%sだけで使い、レベルが出力メソッドと一致する', (prefix, expectedFile) => {
+    const levels: Record<string, string> = { info: 'I', warn: 'W', error: 'E' };
+    for (const file of fs.readdirSync(path.join(root, 'src'), { recursive: true }) as string[]) {
+      if (file.endsWith('.ts') === false) {
+        continue;
+      }
+      const source = fs.readFileSync(path.join(root, 'src', file), 'utf8');
+      const used = Array.from(source.matchAll(/logger\.(info|warn|error)\('([A-Z]{3})_([IWE])\d{3}'/g));
+      expect(used.filter(([, method, , level]) => levels[method] !== level).map(([call]) => call)).toEqual([]);
+      if (file.split(path.sep).join('/') !== expectedFile) {
+        expect(used.filter(([, , usedPrefix]) => usedPrefix === prefix).map(([call]) => `${file}: ${call}`)).toEqual([]);
+      }
+    }
+  });
+});
 
 describe('messageCatalog', () => {
   it('プレースホルダの無いメッセージをそのまま返す', () => {

@@ -1,4 +1,4 @@
-import { createLoginAccount } from '@/logic/auth';
+import { createLoginAccount } from '@/logic/login-account';
 
 describe('createLoginAccount', () => {
   it('user/passが両方有効ならLoginAccountを返す', () => {

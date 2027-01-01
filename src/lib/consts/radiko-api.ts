@@ -18,10 +18,6 @@ export const LOGIN_URL = 'https://radiko.jp/ap/member/webapi/member/login';
  */
 export const CHECK_URL = 'https://radiko.jp/ap/member/webapi/v2/member/login/check';
 /**
- * ログアウトAPI
- */
-export const LOGOUT_URL = 'https://radiko.jp/ap/member/webapi/member/logout';
-/**
  * 認証第1段階(auth1)API
  */
 export const AUTH1_URL = 'https://radiko.jp/v2/api/auth1';
@@ -69,21 +65,15 @@ export const STATION_FULL_URL = 'http://radiko.jp/v3/station/region/full.xml';
  * 指定日・指定エリアの番組表XML。例: `20250831/JP13.xml`
  */
 export const PROG_DATE_AREA_URL = 'http://radiko.jp/v3/program/date/%s/%s.xml';
-/**
- * 指定エリアの直近番組表XML。例: `JP13.xml`（直近）
- */
-export const PROG_NOW_AREA_URL = 'http://radiko.jp/v3/program/now/%s.xml';
-/**
- * 指定エリアの今日の番組表XML(AM5:00に切り替わる)。例: `JP13.xml`
- */
-export const PROG_TODAY_AREA_URL = 'http://radiko.jp/v3/program/today/%s.xml';
 
 // 番組表（日付別）
 /**
  * 指定局・指定日の番組表XML。例: `20250831/TBS.xml`
  */
 export const PROG_DAILY_STATION_URL = 'http://radiko.jp/v3/program/station/date/%s/%s.xml';
+
+// 番組検索
 /**
- * 指定局の前後1週間(-7~+6)分の番組表XML。例: `TBS.xml`
+ * 番組検索API(JSON)。`key`・`filter`・`station_id`(複数可)・`row_limit`(最大50)・`page_idx`を付ける
  */
-export const PROG_WEEKLY_STATION_URL = 'http://radiko.jp/v3/program/station/weekly/%s.xml';
+export const PROG_SEARCH_URL = 'https://radiko.jp/v3/api/program/search';

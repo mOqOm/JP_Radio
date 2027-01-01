@@ -4,7 +4,7 @@
  */
 const JST_OFFSET_MSEC = 9 * 3600 * 1000;
 
-/** 日本語の曜日名(`Date#getUTCDay()`の0=日曜始まりに対応)。書式トークン`E`で使う。 */
+/** 日本語の曜日名(`Date#getUTCDay()`の0=日曜始まりに対応)。書式トークン`E`の既定値として使う。 */
 const WEEKDAY_JA = ['日', '月', '火', '水', '木', '金', '土'];
 
 function pad2(n: number): string {
@@ -44,11 +44,12 @@ function fieldsFromDate(d: Date): DateFields {
 
 /**
  * {@link DateFields}を書式文字列に従って整形する。対応トークンは`yyyy`/`MM`/`M`/`dd`/`d`/`HH`/`mm`/`ss`/`E`
- * (`E`は日本語の曜日1文字)のみ。UIConfig上の`timeFormat`選択肢および`'M月d日(E)'`表記をカバーする。
+ * (`E`は曜日名)のみ。UIConfig上の`timeFormat`選択肢および`'M月d日(E)'`表記をカバーする。
  * @param f 整形対象の日時要素。
  * @param pattern 書式文字列。
+ * @param weekdays 日曜始まりの曜日名。
  */
-function formatFields(f: DateFields, pattern: string): string {
+function formatFields(f: DateFields, pattern: string, weekdays: readonly string[] = WEEKDAY_JA): string {
   return pattern.replace(/yyyy|MM|dd|HH|mm|ss|M|d|E/g, (token) => {
     switch (token) {
       case 'yyyy': return String(f.year);
@@ -59,7 +60,7 @@ function formatFields(f: DateFields, pattern: string): string {
       case 'HH': return pad2(f.hour);
       case 'mm': return pad2(f.minute);
       case 'ss': return pad2(f.second);
-      case 'E': return WEEKDAY_JA[f.weekday];
+      case 'E': return weekdays[f.weekday];
       default: return token;
     }
   });
@@ -110,22 +111,30 @@ export function getRadioDelay(): number {
 const RADIO_DAY_START_MSEC = 5 * 3600 * 1000;
 
 /**
- * 実時間の今日の日付を`yyyyMMdd`形式で返す。
+ * 現在の放送日(05:00切り替わり)を`yyyyMMdd`形式で返す。{@link getCurrentRadioDate}と違い配信遅延を
+ * 差し引かないため、05:00ちょうどに動く番組表の定期更新でも新しい放送日を返す。
  */
-export function getCurrentDate(): string {
-  return formatFields(fieldsFromDate(new Date(Date.now() + JST_OFFSET_MSEC)), 'yyyyMMdd');
+export function getBroadcastDate(): string {
+  return formatFields(fieldsFromDate(new Date(Date.now() - RADIO_DAY_START_MSEC + JST_OFFSET_MSEC)), 'yyyyMMdd');
+}
+
+/**
+ * 本体のタイムゾーンによらず、日本時間の現在時刻を`HHmm`形式で返す。
+ */
+export function getCurrentHourMinute(): string {
+  return formatFields(fieldsFromDate(new Date(Date.now() + JST_OFFSET_MSEC)), 'HHmm');
 }
 
 /**
  * ラジオの一日は「05:00～29:00」として扱われるため、実時間ではなく
- * `cnvRadioTime`で補正した「ラジオ時間」での現在時刻を`yyyyMMddHHmmss`形式で返す。
+ * `toRadioTime`で補正した「ラジオ時間」での現在時刻を`yyyyMMddHHmmss`形式で返す。
  * 配信遅延分(`DELAY_SEC`)を差し引いた時刻を基準にする。
  */
 export function getCurrentRadioTime(): string {
   const adjustedNow = Date.now() - radioDelaySec * 1000;
   const src = formatFields(fieldsFromDate(new Date(adjustedNow + JST_OFFSET_MSEC)), 'yyyyMMddHHmmss');
   const today = formatFields(fieldsFromDate(new Date(adjustedNow - RADIO_DAY_START_MSEC + JST_OFFSET_MSEC)), 'yyyyMMdd');
-  return cnvRadioTime(src, today);
+  return toRadioTime(src, today);
 }
 
 /**
@@ -176,7 +185,7 @@ export function parseRadioTime(t: string): RadioTimeParts {
  * @param src 変換対象の`'yyyyMMddHHmmss'`形式の日時文字列。
  * @param today 基準となる「ラジオ日付」(`yyyyMMdd`)。srcの日付がこれと異なる場合、深夜番組とみなす。
  */
-export function cnvRadioTime(src: string, today: string): string {
+export function toRadioTime(src: string, today: string): string {
   const parts = parseRadioTime(src);
   const todayDate = today.slice(0, 8);
   let hour = parts.hour;
@@ -189,11 +198,11 @@ export function cnvRadioTime(src: string, today: string): string {
 }
 
 /**
- * {@link cnvRadioTime}の逆変換。`24:00`～`29:00`表記を翌日の`00:00`～`05:00`の実時刻表記に戻す。
+ * {@link toRadioTime}の逆変換。`24:00`～`29:00`表記を翌日の`00:00`～`05:00`の実時刻表記に戻す。
  * Radiko APIのタイムフリー再生パラメータ(`start_at`/`ft`/`end_at`/`to`)は実時刻表記を要求するため使う。
  * @param src 変換対象の`'yyyyMMddHHmmss'`形式の文字列(ラジオ時間表記)。
  */
-export function revCnvRadioTime(src: string): string {
+export function fromRadioTime(src: string): string {
   const parts = parseRadioTime(src);
   const hourNum = Number(parts.hour);
   if (hourNum < 24) {
@@ -207,7 +216,7 @@ export function revCnvRadioTime(src: string): string {
 
 /**
  * `'yyyyMMddHHmmss'`形式の実時刻文字列にN秒を加算する。タイムフリー再生の途中再開位置
- * (`revCnvRadioTime`で実時刻に戻した`ft` + 経過秒)を計算するために使う。
+ * (`fromRadioTime`で実時刻に戻した`ft` + 経過秒)を計算するために使う。
  * @param src 加算対象の`'yyyyMMddHHmmss'`形式の実時刻文字列。
  * @param seconds 加算する秒数。
  */
@@ -261,24 +270,11 @@ export function getTimeSpan(begin: string, end: string): number {
   return toSeconds(end) - toSeconds(begin);
 }
 
-/**
- * 番組がタイムフリーで再生可能(=既に放送開始済み)かどうかを判定する。
- * `ft`/`currentRadioTime`はどちらも{@link cnvRadioTime}で正規化された`'yyyyMMddHHmmss'`文字列
- * (日付+時刻が矛盾なく連動している)なので、単純な文字列比較で時系列の前後関係を判定できる。
- * 「タイムフリーとして古すぎないか(7日以内か)」は、番組データの取得元である
- * `PROG_WEEKLY_STATION_URL`自体が前後1週間分しか返さないため、ここでは判定しない。
- * @param ft 判定対象の番組の放送開始時刻。
- * @param currentRadioTime 現在時刻(`getCurrentRadioTime`の戻り値)。
- */
-export function isWithinTimeFreeWindow(ft: string, currentRadioTime: string): boolean {
-  return ft <= currentRadioTime;
-}
-
 /** 番組の放送状態。`'future'`=配信開始前、`'live'`=放送中(追っかけ再生になる)、`'past'`=放送終了済み(タイムフリー再生可能)。 */
 export type ProgramTimeStatus = 'future' | 'live' | 'past';
 
 /**
- * 番組の放送状態を判定する。`ft`/`tt`/`currentRadioTime`はいずれも{@link cnvRadioTime}で
+ * 番組の放送状態を判定する。`ft`/`tt`/`currentRadioTime`はいずれも{@link toRadioTime}で
  * 正規化された`'yyyyMMddHHmmss'`文字列前提で、単純な文字列比較で時系列の前後関係を判定する。
  * @param ft 番組の放送開始時刻。
  * @param tt 番組の放送終了時刻。
@@ -298,7 +294,7 @@ export function getProgramTimeStatus(ft: string, tt: string, currentRadioTime: s
  * `ft`~`tt`の番組放送区間を、ユーザー設定の書式で整形する。書式は空白区切りで
  * `'<日付書式> <開始時刻書式>-<終了時刻書式>'`の3ブロックとして解釈する
  * (例: `'yyyy/MM/dd HH:mm-HH:mm'` => `'2026/07/25 12:00-13:00'`)。
- * `ft`/`tt`はラジオ時間表記(`24:00`~`29:00`表記を含みうる)のため、{@link revCnvRadioTime}で
+ * `ft`/`tt`はラジオ時間表記(`24:00`~`29:00`表記を含みうる)のため、{@link fromRadioTime}で
  * 実時刻に戻してからフォーマットする。
  * @param ft 番組の放送開始時刻(ラジオ時間表記)。
  * @param tt 番組の放送終了時刻(ラジオ時間表記)。
@@ -308,8 +304,8 @@ export function formatRadioTimeRange(ft: string, tt: string, pattern: string): s
   const [datePattern, timePattern = 'HH:mm-HH:mm'] = pattern.split(' ');
   const [startTimePattern, endTimePattern = 'HH:mm'] = timePattern.split('-');
 
-  const ftFields = fieldsFromDate(parseYyyyMMddHHmmss(revCnvRadioTime(ft)));
-  const ttFields = fieldsFromDate(parseYyyyMMddHHmmss(revCnvRadioTime(tt)));
+  const ftFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(ft)));
+  const ttFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(tt)));
 
   const datePart = formatFields(ftFields, datePattern);
   const startTimePart = formatFields(ftFields, startTimePattern);
@@ -319,12 +315,33 @@ export function formatRadioTimeRange(ft: string, tt: string, pattern: string): s
 }
 
 /**
+ * {@link formatRadioTimeRange}から日付部分を省いた、時刻のみの書式(ユーザー設定の時刻書式は反映する)。
+ * ライブ再生は「今」放送中であることが自明で日付を示す意味がないため、再生画面等で使う。
+ * @param ft 番組の放送開始時刻(ラジオ時間表記)。
+ * @param tt 番組の放送終了時刻(ラジオ時間表記)。
+ * @param pattern 表示書式({@link formatRadioTimeRange}と同じ、日付部分は無視する)。
+ */
+export function formatRadioTimeRangeTimeOnly(ft: string, tt: string, pattern: string): string {
+  const [, timePattern = 'HH:mm-HH:mm'] = pattern.split(' ');
+  const [startTimePattern, endTimePattern = 'HH:mm'] = timePattern.split('-');
+
+  const ftFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(ft)));
+  const ttFields = fieldsFromDate(parseYyyyMMddHHmmss(fromRadioTime(tt)));
+
+  const startTimePart = formatFields(ftFields, startTimePattern);
+  const endTimePart = formatFields(ttFields, endTimePattern);
+
+  return `${startTimePart}-${endTimePart}`;
+}
+
+/**
  * `'yyyyMMdd'`形式の日付文字列を任意の書式(曜日を含む書式も可)に整形する。
  * @param dateOnly `'yyyyMMdd'`形式の日付文字列。
  * @param pattern 書式文字列(例: `'M月d日(E)'`)。対応トークンは{@link formatFields}参照。
+ * @param weekdays 日曜始まりの曜日名(省略時は日本語)。
  */
-export function formatDateOnly(dateOnly: string, pattern: string): string {
-  return formatFields(fieldsFromDate(parseYyyyMMdd(dateOnly)), pattern);
+export function formatDateOnly(dateOnly: string, pattern: string, weekdays?: readonly string[]): string {
+  return formatFields(fieldsFromDate(parseYyyyMMdd(dateOnly)), pattern, weekdays);
 }
 
 /**
@@ -335,16 +352,4 @@ export function formatDateOnly(dateOnly: string, pattern: string): string {
 export function addDaysToDateOnly(dateOnly: string, days: number): string {
   const shifted = new Date(parseYyyyMMdd(dateOnly).getTime() + days * 24 * 3600 * 1000);
   return formatFields(fieldsFromDate(shifted), 'yyyyMMdd');
-}
-
-/**
- * ラジオ時間表記(`'yyyyMMddHHmmss'`、`24:00`~`29:00`表記を含みうる)の日付部分だけをN日シフトする。
- * 時・分・秒はそのまま維持するため、「同じ時間帯の翌日/翌週の番組」を求める用途(お気に入りの日付ずらし)に使う。
- * @param t シフト元のラジオ時間表記(`'yyyyMMddHHmmss'`)。
- * @param days シフトする日数(負数で過去方向)。
- */
-export function addDaysToRadioTime(t: string, days: number): string {
-  const parts = parseRadioTime(t);
-  const newDate = addDaysToDateOnly(parts.date, days);
-  return `${newDate}${parts.hour}${parts.minute}${parts.second}`;
 }
