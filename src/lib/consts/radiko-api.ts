@@ -71,3 +71,9 @@ export const PROG_DATE_AREA_URL = 'http://radiko.jp/v3/program/date/%s/%s.xml';
  * 指定局・指定日の番組表XML。例: `20250831/TBS.xml`
  */
 export const PROG_DAILY_STATION_URL = 'http://radiko.jp/v3/program/station/date/%s/%s.xml';
+
+// 番組検索
+/**
+ * 番組検索API(JSON)。`key`・`filter`・`station_id`(複数可)・`row_limit`(最大50)・`page_idx`を付ける
+ */
+export const PROG_SEARCH_URL = 'https://radiko.jp/v3/api/program/search';

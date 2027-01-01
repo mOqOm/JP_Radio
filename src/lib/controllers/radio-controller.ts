@@ -1,9 +1,11 @@
 import type { Server } from 'http';
 import cron from 'node-cron';
+import pLimit from 'p-limit';
 import ProgramService from '@/services/program-service';
 import RadikoService from '@/services/radiko-service';
 import BrowseView from '@/views/browse-view';
-import type { FavouriteProgramEntry, StationEntry } from '@/views/browse-view';
+import type { ProgramEntry, StationEntry } from '@/views/browse-view';
+import PlaybackHistoryService from '@/services/playback-history-service';
 import StreamSession from '@/services/stream-session-service';
 import type { BrowseList, BrowseResult } from '@/models/browse-result-model';
 import type { StationInfo } from '@/models/station-model';
@@ -11,6 +13,7 @@ import type { LoginAccount } from '@/models/auth-model';
 import type { RadikoProgramData } from '@/models/radiko-program-model';
 import type { TrackMeta } from '@/models/track-meta-model';
 import type { TimeFreeQuery } from '@/models/time-free-query-model';
+import type { PlaybackPosition } from '@/models/playback-position-model';
 import type { ProgInfoData } from '@/models/prog-info-model';
 
 import {
@@ -33,8 +36,6 @@ const PROGRAM_RETRY_MAX_MSEC = 30 * 60 * 1000;
 const PROGRAM_UPDATE_TIMES = ['0500', '1100', '1700', '2300'];
 /** 再生開始から曲情報をVolumioへ反映するまでの待ち時間(msec)。 */
 const FIRST_STATE_PUSH_DELAY_MSEC = 3000;
-/** タイムフリーの前回位置が番組の終わりからこの秒数以内なら、聴き終えたとみなして次回は先頭から再生する。 */
-const RESUME_END_MARGIN_SEC = 30;
 
 /**
  * RadikoストリーミングのためのExpress HTTPサーバ兼コントローラ。
@@ -77,7 +78,8 @@ export default class RadioController {
   private programPeriodTo: number;
 
   /** タイムフリー再生の途中再開用の進捗(局・番組・再生位置)。同じ番組を選び直した時だけ使う。 */
-  private timeFreeProgress: { station: string; ft: string; to: string; positionSec: number } | null = null;
+  private timeFreeProgress: PlaybackPosition | null = null;
+  private readonly playbackHistory: PlaybackHistoryService;
   private timeFreeProgressTimer: ReturnType<typeof setInterval> | null = null;
   /**
    * 再生中のタイムフリーの速度倍率。Volumioの再生位置・長さは実際の経過時間で扱う(mpdが1秒ごとに進めるため)ので、
@@ -101,8 +103,9 @@ export default class RadioController {
    * @param programPeriodTo タイムフリー番組表のページングのデフォルト範囲(未来方向、日数)。
    * @param timeFormat 番組表示用の日時フォーマット。
    * @param albumartType アルバムアート取得方式。
+   * @param historyPath 途中まで聴いた番組の再生位置の保存先。nullなら保存しない(再起動すると消える)。
    */
-  constructor(port = 0, logger: LoggerEx, loginAccount: LoginAccount | null = null, commandRouter: any, serviceName: string, liveBrowseMode = 'type1', timeFreeBrowseMode = 'type1', radikoAreaIds: string[] = [], tempo = 1, programPeriodFrom = 7, programPeriodTo = 7, timeFormat = 'yyyy/MM/dd HH:mm-HH:mm', albumartType = 'type3') {
+  constructor(port = 0, logger: LoggerEx, loginAccount: LoginAccount | null = null, commandRouter: any, serviceName: string, liveBrowseMode = 'type1', timeFreeBrowseMode = 'type1', radikoAreaIds: string[] = [], tempo = 1, programPeriodFrom = 7, programPeriodTo = 7, timeFormat = 'yyyy/MM/dd HH:mm-HH:mm', albumartType = 'type3', historyPath: string | null = null) {
     this.app = new HttpRouter((error) => this.logger.error('RCT_E010', error));
     this.port = port;
     this.logger = logger;
@@ -110,6 +113,7 @@ export default class RadioController {
     this.commandRouter = commandRouter;
     this.serviceName = serviceName;
     this.browseView = new BrowseView(serviceName, port, { liveBrowseMode, timeFreeBrowseMode, timeFormat, albumartType });
+    this.playbackHistory = new PlaybackHistoryService(historyPath, (error) => this.logger.error('RCT_E011', error));
     this.radikoAreaIds = radikoAreaIds;
     this.tempo = tempo;
     this.programPeriodFrom = programPeriodFrom;
@@ -428,28 +432,16 @@ export default class RadioController {
   }
 
   /**
-   * タイムフリー再生の途中再開位置を解決する。直前に再生していたのと同じ局・同じ番組(`ft`/`to`が一致)を
-   * 選び直した場合のみ、前回の再生位置(`positionSec`)からの再開に必要な`seek`(実時刻)を返す。
-   * それ以外(別の局・別の番組を選んだ場合、または前回ほぼ最後まで聴いた場合)は進捗を0にリセットし、先頭から再生する。
+   * タイムフリー再生の途中再開位置を解決する。途中まで聴いた番組なら、続きからの再生に必要な`seek`(実時刻)を返す。
    * @param station 局ID。
    * @param query 再生しようとしている番組の放送区間。
    * @returns `seek`は再開先の実時刻(途中再開しない場合はundefined)、`positionSec`は再開位置(秒、0なら先頭から)。
    */
   #resolveResume(station: string, query: TimeFreeQuery): { seek?: string; positionSec: number } {
-    const progress = this.timeFreeProgress;
-    if (
-      progress !== null &&
-      progress.station === station &&
-      progress.ft === query.ft &&
-      progress.to === query.to &&
-      progress.positionSec > 0 &&
-      progress.positionSec < getTimeSpan(formatTimeString(query.ft), formatTimeString(query.to)) - RESUME_END_MARGIN_SEC
-    ) {
-      const seek = addSecondsToTimeString(fromRadioTime(query.ft), progress.positionSec);
-      return { seek, positionSec: progress.positionSec };
-    }
-    this.timeFreeProgress = { station, ft: query.ft, to: query.to, positionSec: 0 };
-    return { seek: undefined, positionSec: 0 };
+    const positionSec = this.playbackHistory.findPosition(station, query);
+    this.timeFreeProgress = { station, ft: query.ft, to: query.to, positionSec };
+    const seek = positionSec > 0 ? addSecondsToTimeString(fromRadioTime(query.ft), positionSec) : undefined;
+    return { seek, positionSec };
   }
 
   /**
@@ -525,6 +517,7 @@ export default class RadioController {
         this.commandRouter.stateMachine.currentSongDuration = state.duration;
       } else if (typeof state.seek === 'number') {
         this.timeFreeProgress.positionSec = this.toTimeFreePositionSec(state.seek);
+        this.playbackHistory.record(this.timeFreeProgress);
       }
 
       if (queueItem !== undefined) {
@@ -566,6 +559,7 @@ export default class RadioController {
     if (this.timeFreeProgressTimer !== null) {
       clearInterval(this.timeFreeProgressTimer);
       this.timeFreeProgressTimer = null;
+      this.playbackHistory.flush();
     }
   }
 
@@ -583,6 +577,23 @@ export default class RadioController {
     this.logger.info('RCT_I005');
     const stations = await this.#getVisibleStations();
     return this.browseView.liveStations(stations !== null ? await this.#withCurrentProgram(stations) : null);
+  }
+
+  /**
+   * 局と番組を検索し、Volumioの検索結果画面用データを返す。「エリア選択」設定で表示対象の局だけを探す。
+   * @param keyword 検索キーワード(前後の空白を除いたもの)。
+   */
+  async search(keyword: string): Promise<BrowseList[]> {
+    const stationIds = (await this.#getVisibleStations() ?? []).map(({ stationId }) => stationId);
+    const [stationLists, upcoming, past] = await Promise.all([
+      this.searchStations(keyword),
+      this.programService?.searchPrograms(keyword, stationIds, 'future') ?? [],
+      this.programService?.searchPrograms(keyword, stationIds, 'past') ?? [],
+    ]);
+    return [
+      ...stationLists,
+      ...this.browseView.programSearchResult(this.#toProgramEntries(upcoming), this.#toProgramEntries(past), getCurrentRadioTime()),
+    ];
   }
 
   /**
@@ -632,7 +643,7 @@ export default class RadioController {
     const favourites: any[] = await this.commandRouter.playListManager.getRadioFavouritesContent() ?? [];
 
     const stations: StationEntry[] = [];
-    const programs: FavouriteProgramEntry[] = [];
+    const programs: ProgramEntry[] = [];
     for (const { uri } of favourites) {
       if (typeof uri !== 'string' || uri.includes('/radiko/play/') === false) {
         continue;
@@ -661,7 +672,59 @@ export default class RadioController {
     const programsWithInfo = await Promise.all(programs.map(async (entry) => ({
       ...entry, program: await this.#findTimeFreeProgram(entry.stationId, entry.query.ft),
     })));
-    return this.browseView.timeFreeFavourites(stations, programsWithInfo, currentRadioTime);
+    return this.browseView.timeFreeFavourites(
+      stations, programsWithInfo, await this.#findLatestEpisodes(programsWithInfo), currentRadioTime,
+    );
+  }
+
+  /**
+   * お気に入りの番組ごとに、登録した回より新しい放送回を探す。同じ番組を複数回登録していれば、最も新しい回を基準にする。
+   */
+  async #findLatestEpisodes(favourites: ProgramEntry[]): Promise<ProgramEntry[]> {
+    const newestByTitle = new Map<string, ProgramEntry & { program: RadikoProgramData }>();
+    for (const { program, ...entry } of favourites) {
+      if (program === undefined) {
+        continue;
+      }
+      const key = `${entry.stationId}/${program.title}`;
+      const newest = newestByTitle.get(key);
+      if (newest === undefined || newest.program.ft < program.ft) {
+        newestByTitle.set(key, { ...entry, program });
+      }
+    }
+    const limit = pLimit(5);
+    const latest = await Promise.all(Array.from(newestByTitle.values(), ({ program }) => limit(
+      async () => this.programService?.findLatestEpisode(program)
+    )));
+    return this.#toProgramEntries(latest.filter((program): program is RadikoProgramData => program !== undefined));
+  }
+
+  /**
+   * 番組に局情報を付ける。局一覧に無い局の番組は除く。
+   */
+  #toProgramEntries(programs: RadikoProgramData[]): ProgramEntry[] {
+    return programs.flatMap((program) => {
+      const stationInfo = this.radikoService?.stations.get(program.station);
+      return stationInfo !== undefined
+        ? [{ stationId: program.station, stationInfo, program, query: { ft: program.ft, to: program.tt } }]
+        : [];
+    });
+  }
+
+  /**
+   * 途中まで聴いたタイムフリー番組の一覧を返す。
+   */
+  async resumePrograms(): Promise<BrowseResult> {
+    this.logger.info('RCT_I016');
+    const entries = this.playbackHistory.list().flatMap(({ station, ft, to, positionSec }) => {
+      const stationInfo = this.radikoService?.stations.get(station);
+      return stationInfo !== undefined ? [{ stationId: station, stationInfo, query: { ft, to }, positionSec }] : [];
+    });
+    const limit = pLimit(5);
+    const programs = await Promise.all(entries.map((entry) => limit(async () => ({
+      ...entry, program: await this.#findTimeFreeProgram(entry.stationId, entry.query.ft),
+    }))));
+    return this.browseView.resumePrograms(programs, getCurrentRadioTime());
   }
 
   /**

@@ -293,7 +293,7 @@ export default class RadikoService {
             if (areaId === this.areaId && this.loginState === null) {
               throw error;
             }
-            this.logger.error('RCT_E004', `${areaId} (station list)`, error);
+            this.logger.error('RDK_E012', areaId, error);
           }
         })
       )

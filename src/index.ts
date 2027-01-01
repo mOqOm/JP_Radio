@@ -37,6 +37,8 @@ class ControllerJpRadio {
   private logger: LoggerEx;
   private configManager: any;
   private config: PluginConfig | null = null;
+  /** 途中まで聴いた番組の再生位置の保存先(設定ファイルと同じ場所)。 */
+  private historyPath: string | null = null;
   private readonly serviceName = 'jp_radio';
   private appRadio: RadioController | null = null;
   private mpdPlugin: any;
@@ -431,6 +433,7 @@ class ControllerJpRadio {
       });
 
       const configFile = this.commandRouter.pluginManager.getConfigurationFile(this.context, 'config.json');
+      this.historyPath = path.join(path.dirname(configFile), 'history.json');
       this.config = new PluginConfig(configFile, (error) => this.logger.error('IDX_E016', error));
       defer.resolve();
     } catch (error: any) {
@@ -501,7 +504,7 @@ class ControllerJpRadio {
       this.appRadio = new RadioController(
         servicePort, this.logger, account, this.commandRouter, this.serviceName,
         liveBrowseMode, timeFreeBrowseMode, radikoAreaIds, tempo,
-        programPeriodFrom, programPeriodTo, timeFormat, albumartType,
+        programPeriodFrom, programPeriodTo, timeFormat, albumartType, this.historyPath,
       );
     } catch (error: any) {
       this.logger.error('IDX_E002', error);
@@ -724,6 +727,8 @@ class ControllerJpRadio {
       task = appRadio.timeFreeStations();
     } else if (baseUri === 'radiko/timefree_today') {
       task = appRadio.timeFreeStations('today');
+    } else if (baseUri === 'radiko/resume') {
+      task = appRadio.resumePrograms();
     } else if (baseUri === 'radiko/timefree/favourites') {
       task = appRadio.radioFavouriteStations('timefree');
     } else if (segments[0] === 'radiko' && segments[1] === 'timetable_today' && segments[2] !== undefined) {
@@ -1020,7 +1025,7 @@ class ControllerJpRadio {
   }
 
   /**
-   * Volumioの検索画面から呼ばれる。局名・ローマ字局名にキーワードを含む局を検索結果として返す。
+   * Volumioの検索画面から呼ばれる。キーワードに一致する局と番組を検索結果として返す。
    * @param query `value`に検索キーワードを含むオブジェクト。
    */
   search(query: { value?: string }): Promise<any> {
@@ -1035,7 +1040,7 @@ class ControllerJpRadio {
     }
 
     libQ.resolve()
-      .then(() => appRadio.searchStations(keyword))
+      .then(() => appRadio.search(keyword))
       .then((result: any) => defer.resolve(result))
       .fail((error: any) => {
         this.logger.error('IDX_E013', error);

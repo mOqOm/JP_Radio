@@ -32,9 +32,15 @@ export interface StationEntry {
   program?: RadikoProgramData;
 }
 
-/** お気に入りに登録されたタイムフリー番組。`program`は番組情報(取得できなければundefined)。 */
-export interface FavouriteProgramEntry extends StationEntry {
+/** 一覧に表示するタイムフリー番組。`program`は番組情報(取得できなければundefined)。 */
+export interface ProgramEntry extends StationEntry {
   query: TimeFreeQuery;
+}
+
+/** 途中まで聴いたタイムフリー番組。 */
+export interface ResumeEntry extends ProgramEntry {
+  /** 番組の頭からの再生位置(秒)。 */
+  positionSec: number;
 }
 
 /** 番組表の表示対象。日付は`'yyyyMMdd'`。 */
@@ -114,7 +120,7 @@ export default class BrowseView {
   }
 
   /**
-   * ルートメニュー(ライブ/タイムフリー/タイムフリー(今日)/お気に入り2種)。
+   * ルートメニュー。
    */
   rootMenu(): BrowseResult {
     const buildItem = (type: BrowseItem['type'], titleId: string, icon: string, uri: string): BrowseItem => ({
@@ -128,6 +134,7 @@ export default class BrowseView {
         buildItem('radio-favourites', 'BROWSE_LABEL_LIVE_FAVOURITES', 'fa-heart', 'radiko/live/favourites'),
         buildItem('radio-category', 'BROWSE_LABEL_TIMEFREE', 'fa-clock-o', 'radiko/timefree'),
         buildItem('radio-category', 'BROWSE_LABEL_TIMEFREE_TODAY', 'fa-calendar-check-o', 'radiko/timefree_today'),
+        buildItem('radio-category', 'BROWSE_LABEL_RESUME', 'fa-history', 'radiko/resume'),
         buildItem('radio-favourites', 'BROWSE_LABEL_TIMEFREE_FAVOURITES', 'fa-heartbeat', 'radiko/timefree/favourites'),
       ],
     }]);
@@ -153,6 +160,43 @@ export default class BrowseView {
    */
   searchResult(stations: StationEntry[]): BrowseList[] {
     return stations.length > 0 ? [this.#buildLiveList(stations.map((station) => this.#buildLiveItem(station)))] : [];
+  }
+
+  /**
+   * 番組検索の結果。該当が無い種類の一覧は含めない。
+   * @param upcoming 放送中とこれからの番組。
+   * @param past タイムフリーで聴ける番組。
+   * @param currentRadioTime 現在のラジオ時間。
+   */
+  programSearchResult(upcoming: ProgramEntry[], past: ProgramEntry[], currentRadioTime: string): BrowseList[] {
+    const buildList = (titleId: string, programs: ProgramEntry[]): BrowseList => ({
+      title: messageCatalog.get(titleId),
+      availableListViews: ['list'],
+      items: programs.map((program) => this.#buildDatedProgramItem(program, currentRadioTime)),
+    });
+    return [
+      buildList('BROWSE_TITLE_SEARCH_UPCOMING', upcoming),
+      buildList('BROWSE_TITLE_SEARCH_TIMEFREE', past),
+    ].filter((list) => list.items.length > 0);
+  }
+
+  /**
+   * 途中まで聴いた番組の一覧。どこまで聴いたかを局名に添える。
+   * @param programs 最後に聴いた順の番組。
+   * @param currentRadioTime 現在のラジオ時間。
+   */
+  resumePrograms(programs: ResumeEntry[], currentRadioTime: string): BrowseResult {
+    return this.#buildResult('radiko/resume', [{
+      title: messageCatalog.get('BROWSE_LABEL_RESUME'),
+      availableListViews: ['list'],
+      items: programs.map((program) => {
+        const item = this.#buildDatedProgramItem(program, currentRadioTime);
+        const position = messageCatalog.get(
+          'BROWSE_RESUME_POSITION', Math.floor(program.positionSec / 60), Math.round((item.duration ?? 0) / 60),
+        );
+        return { ...item, artist: `${item.artist} - ${position}` };
+      }),
+    }]);
   }
 
   /**
@@ -187,11 +231,14 @@ export default class BrowseView {
    * タイムフリーのお気に入り一覧(局=番組表への入口と、個別の番組)。
    * @param stations お気に入り登録された局。
    * @param programs お気に入り登録された番組。
+   * @param latestEpisodes 登録した番組の、登録した回より新しい放送回。
    * @param currentRadioTime 現在のラジオ時間。
    */
-  timeFreeFavourites(stations: StationEntry[], programs: FavouriteProgramEntry[], currentRadioTime: string): BrowseResult {
-    const programItems = programs.map(({ stationId, stationInfo, program, query }): BrowseItem => ({
-      ...this.#buildProgramItem(stationId, stationInfo, stationInfo.name, query, program, currentRadioTime, true),
+  timeFreeFavourites(
+    stations: StationEntry[], programs: ProgramEntry[], latestEpisodes: ProgramEntry[], currentRadioTime: string,
+  ): BrowseResult {
+    const programItems = programs.map((program): BrowseItem => ({
+      ...this.#buildDatedProgramItem(program, currentRadioTime),
       favourite: true,
     }));
     return this.#buildResult('radiko/timefree/favourites', [
@@ -205,6 +252,11 @@ export default class BrowseView {
         availableListViews: ['list'],
         items: this.#sortByText(programItems, 'time'),
       },
+      ...(latestEpisodes.length > 0 ? [{
+        title: messageCatalog.get('BROWSE_TITLE_FAVOURITES_LATEST'),
+        availableListViews: ['list'],
+        items: this.#sortByText(latestEpisodes.map((program) => this.#buildDatedProgramItem(program, currentRadioTime)), 'time').reverse(),
+      }] : []),
     ]);
   }
 
@@ -321,9 +373,14 @@ export default class BrowseView {
     };
   }
 
+  /** 複数の日付や局が混在する一覧に表示する、日付付きの番組の項目。 */
+  #buildDatedProgramItem({ stationId, stationInfo, program, query }: ProgramEntry, currentRadioTime: string): BrowseItem {
+    return this.#buildProgramItem(stationId, stationInfo, stationInfo.name, query, program, currentRadioTime, true);
+  }
+
   /**
    * タイムフリー番組の項目。タイトルに放送状態のアイコン(★放送中/⬜︎配信前/▷再生可能)と時刻を付ける。
-   * @param showDate trueならタイトルに日付も含める(複数の日付が混在するお気に入り一覧用)。
+   * @param showDate trueならタイトルに日付も含める(複数の日付が混在する一覧用)。
    */
   #buildProgramItem(
     stationId: string, stationInfo: StationInfo | undefined, stationName: string, query: TimeFreeQuery,

@@ -21,6 +21,8 @@ export interface HttpRequestOptions {
   cookieJar?: CookieJar;
   form?: Record<string, string>;
   responseType?: 'json' | 'buffer';
+  /** 制限時間(ミリ秒)。省略時は{@link REQUEST_TIMEOUT_MS}。 */
+  timeoutMs?: number;
 }
 
 /**
@@ -77,7 +79,7 @@ async function request(method: 'GET' | 'POST', url: string, options: HttpRequest
     }
 
     const res = await fetch(currentUrl, {
-      method: currentMethod, headers, body, redirect: 'manual', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      method: currentMethod, headers, body, redirect: 'manual', signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
     });
 
     if (options.cookieJar !== undefined) {

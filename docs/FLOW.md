@@ -5,6 +5,7 @@
 - [全体の構成](#全体の構成)
 - [起動](#起動)
 - [Browse画面の表示](#browse画面の表示)
+- [検索](#検索)
 - [番組を選んでから再生するまで](#番組を選んでから再生するまで)
 - [ライブ再生](#ライブ再生)
 - [ffmpegが終了した時](#ffmpegが終了した時)
@@ -90,6 +91,39 @@ sequenceDiagram
   volumio-->>user: 番組表を表示
 ```
 
+## 検索
+
+局はメモリ上の一覧から、番組はradikoの番組検索で探します。番組の検索に失敗しても、局の結果は表示します。
+
+```mermaid
+sequenceDiagram
+  actor user as 利用者
+  participant index as index.ts
+  participant radio as RadioController
+  participant program as ProgramService
+  participant radiko as radiko
+  participant view as BrowseView
+
+  user->>index: search(キーワード)
+  index->>radio: search()
+  radio->>radio: 局名が一致する局を探す
+  par 放送中・これからの番組
+    radio->>program: searchPrograms(future)
+    program->>radiko: 番組検索
+    radiko-->>program: 番組
+    program-->>radio: 番組
+  and タイムフリーの番組
+    radio->>program: searchPrograms(past)
+    program->>radiko: 番組検索
+    radiko-->>program: 番組
+    program-->>radio: タイムフリーで聴ける番組
+  end
+  radio->>view: 局と番組
+  view-->>radio: 表示データ
+  radio-->>index: 表示データ
+  index-->>user: 検索結果
+```
+
 ## 番組を選んでから再生するまで
 
 ```mermaid
@@ -106,7 +140,7 @@ flowchart TD
   status -->|放送終了| timefree[タイムフリー再生]
 ```
 
-追っかけ再生とタイムフリー再生は同じ処理で、直前と同じ番組なら続きから再生します。
+追っかけ再生とタイムフリー再生は同じ処理で、途中まで聴いた番組なら続きから再生します。
 
 ## ライブ再生
 

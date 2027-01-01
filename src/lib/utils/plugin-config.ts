@@ -1,4 +1,4 @@
-import fs from 'fs';
+import { readJsonFile, writeJsonFile } from '@/utils/json-file';
 
 /** 設定1件分。`type`は値の型('string'/'boolean'/'number'。それ以外は変換しない)。 */
 interface ConfigEntry {
@@ -20,12 +20,7 @@ export default class PluginConfig {
    * @param onSaveError 保存に失敗した時の通知先。
    */
   constructor(private readonly filePath: string, private readonly onSaveError: (error: any) => void) {
-    let data: unknown;
-    try {
-      data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    } catch {
-      data = undefined;
-    }
+    const data = readJsonFile(filePath);
     this.data = typeof data === 'object' && data !== null ? data : {};
   }
 
@@ -72,25 +67,10 @@ export default class PluginConfig {
     }
   }
 
-  /**
-   * 書き込み中に電源が切れても設定が壊れないよう、別ファイルに書いてから置き換える。
-   */
   #save(): void {
     this.saveScheduled = false;
-    const tempPath = `${this.filePath}.tmp`;
     try {
-      // Radikoのパスワードを含むため、元のファイルより緩い権限にしない
-      const mode = fs.existsSync(this.filePath) === true ? fs.statSync(this.filePath).mode & 0o777 : 0o600;
-      fs.rmSync(tempPath, { force: true });
-      const fd = fs.openSync(tempPath, 'w', mode);
-      try {
-        fs.writeFileSync(fd, JSON.stringify(this.data));
-        // 置き換える前に、内容を確実にディスクへ書き出す
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(tempPath, this.filePath);
+      writeJsonFile(this.filePath, this.data);
     } catch (error: any) {
       this.onSaveError(error);
     }

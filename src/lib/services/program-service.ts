@@ -3,8 +3,9 @@ import { XMLParser } from 'fast-xml-parser';
 import { format as utilFormat } from 'util';
 import pLimit from 'p-limit';
 
-import { PROG_DATE_AREA_URL, PROG_DAILY_STATION_URL } from '@/consts/radiko-api';
+import { PROG_DATE_AREA_URL, PROG_DAILY_STATION_URL, PROG_SEARCH_URL } from '@/consts/radiko-api';
 import type { RadikoProgramData } from '@/models/radiko-program-model';
+import type { RadikoSearchProgram, RadikoSearchResponse } from '@/models/radiko-search-model';
 import type { RadikoXMLData } from '@/models/radiko-xml-station-model';
 import type { StationInfo } from '@/models/station-model';
 
@@ -12,6 +13,13 @@ import { getBroadcastDate, getCurrentRadioTime, getCurrentRadioDate, toRadioTime
 import { toArray } from '@/utils/xml';
 import { isStationRelevantForArea, isDuplicateAreaFreeStation } from '@/logic/station-filter';
 import type { LoggerEx } from '@/utils/logger';
+
+/** 番組検索APIが1回に返す件数の上限。 */
+const SEARCH_ROW_LIMIT = 50;
+/** 聴けない番組を除いた結果が足りない時に、続きを取得する回数の上限。 */
+const SEARCH_MAX_PAGES = 3;
+/** 番組検索の制限時間(ミリ秒)。Volumioの検索画面を長く待たせないよう、通常の通信より短くする。 */
+const SEARCH_TIMEOUT_MS = 5000;
 
 /**
  * 番組表データを管理するModel層。取得したXMLをパースし、メモリ上に保存・検索する。
@@ -272,6 +280,57 @@ export default class ProgramService {
       dates.map((date) => limit(() => this.getStationProgramsForDate(stationId, date)))
     );
     return results.flat();
+  }
+
+  /**
+   * 番組名・出演者などにキーワードを含む番組を、radikoの番組検索で探す。
+   * 取得に失敗した場合は、それまでに見つかった番組だけを返す。
+   * @param keyword 検索キーワード。
+   * @param stationIds 対象の局ID。
+   * @param period `'past'`なら放送が終わった番組を新しい順に、`'future'`なら放送中とこれからの番組を早い順に探す。
+   * @returns 最大{@link SEARCH_ROW_LIMIT}件の番組。`'past'`では、タイムフリーで聴けない番組を除く。
+   */
+  async searchPrograms(keyword: string, stationIds: string[], period: 'past' | 'future'): Promise<RadikoProgramData[]> {
+    if (stationIds.length === 0) {
+      return [];
+    }
+    const found: RadikoSearchProgram[] = [];
+    try {
+      for (let page = 0; page < SEARCH_MAX_PAGES && found.length < SEARCH_ROW_LIMIT; page++) {
+        const params = new URLSearchParams({ key: keyword, filter: period, row_limit: String(SEARCH_ROW_LIMIT), page_idx: String(page) });
+        stationIds.forEach((stationId) => params.append('station_id', stationId));
+        const response = await httpClient.get(`${PROG_SEARCH_URL}?${params}`, { responseType: 'json', timeoutMs: SEARCH_TIMEOUT_MS });
+        const rows = (response.body as RadikoSearchResponse).data ?? [];
+        found.push(...rows.filter((row) => period === 'future' || row.ts_in_ng !== 2 || row.ts_out_ng !== 2));
+        if (rows.length < SEARCH_ROW_LIMIT) {
+          break;
+        }
+      }
+    } catch (error: any) {
+      this.logger.error('PRG_E009', error);
+    }
+    return found.slice(0, SEARCH_ROW_LIMIT).map((row) => {
+      const ft = toRadioTime(row.start_time.replace(/\D/g, ''), row.program_date);
+      return {
+        station: row.station_id,
+        id: row.station_id + ft,
+        ft,
+        tt: toRadioTime(row.end_time.replace(/\D/g, ''), row.program_date),
+        title: row.title,
+        pfm: row.performer,
+        img: row.img,
+        info: '',
+      };
+    });
+  }
+
+  /**
+   * お気に入りに登録した番組について、同じ局・同じ番組名で、登録した回より新しい放送回のうち最新のものを返す。
+   * @param program 登録した番組。
+   */
+  async findLatestEpisode(program: RadikoProgramData): Promise<RadikoProgramData | undefined> {
+    const episodes = await this.searchPrograms(program.title, [program.station], 'past');
+    return episodes.find((episode) => episode.title === program.title && episode.ft > program.ft);
   }
 
   /**

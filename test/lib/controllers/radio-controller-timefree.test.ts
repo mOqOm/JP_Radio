@@ -100,6 +100,22 @@ describe('RadioController (タイムフリー再生・番組表)', () => {
     expect((await play()).resumeSeek).toBeUndefined();
   });
 
+  it('別の番組を聴いた後でも続きから再生でき、「続きから聴く」に最後に聴いた順で並ぶ', async () => {
+    const nextQuery = 'ft=20260725140000&to=20260725150000';
+    for (const [query, seekSec] of [[QUERY, 600], [nextQuery, 1200]] as const) {
+      const session = await play(query);
+      session.onStarted();
+      await playUntil(seekSec);
+      session.onStopped(false);
+    }
+    const [list] = (await radio.resumePrograms()).navigation.lists;
+    expect(list.items.map((item: any) => [item.title, item.artist])).toEqual([
+      ['▷ 7/25 14:00-15:00 次の番組', 'TBSラジオ - 20分まで再生（全60分）'],
+      ['▷ 7/25 13:00-14:00 昼の番組', 'TBSラジオ - 10分まで再生（全60分）'],
+    ]);
+    expect((await play()).resumeSeek).toBe('20260725131000');
+  });
+
   it('受信完了後もMPDが再生し終えるまで位置を記録し、停止後の値では上書きしない', async () => {
     const session = await play();
     session.onStarted();
