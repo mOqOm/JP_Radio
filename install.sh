@@ -1,5 +1,7 @@
-#!/bin/bash
+#!/bin/sh
+# Volumioがsh(dash)で実行する
+set -eu
 
-# インストール完了を Volumio に通知
 echo "JP Radio plugin installed"
+# インストール完了をVolumioに通知
 echo "plugininstallend"

@@ -73,6 +73,13 @@ describe('RadioControllerの設定の反映', () => {
     expect([await fetchStatus(port), await fetchStatus(newPort)]).toEqual([200, null]);
   });
 
+  it('停止すると、再生中の接続を切断する', async () => {
+    const stream = new PassThrough();
+    (radio as any).activeStreams.add(stream);
+    await radio.stop();
+    expect(stream.destroyed).toBe(true);
+  });
+
   it('新しいポートが使用中なら例外になり、元のポートで動き続ける', async () => {
     const other = http.createServer();
     await new Promise<void>((resolve) => { other.listen(0, '127.0.0.1', resolve); });

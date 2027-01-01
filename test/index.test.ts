@@ -137,6 +137,33 @@ describe('ControllerJpRadio.saveNetworkSetting', () => {
   });
 });
 
+describe('Volumioへの戻り値', () => {
+  const create = (): any => new ControllerJpRadio({
+    coreCommand: { pushToastMessage: jest.fn() }, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+  });
+
+  it.each(['saveNetworkSetting', 'saveRadikoAccount', 'saveBrowseModeSetting', 'saveTempoSetting', 'saveAlbumartSetting',
+    'saveTimetableDisplaySetting', 'saveRadikoAreasSetting'])('%sはkewのPromiseを返す', async (method) => {
+    const result = create()[method]({});
+    expect(typeof result.fail).toBe('function');
+    await result;
+  });
+
+  it('clearAddPlayTrackはkewのPromiseを返し、失敗も伝える', async () => {
+    const controller = create();
+    controller.mpdPlugin = { sendMpdCommand: async () => { throw new Error('mpd'); } };
+    const result = controller.clearAddPlayTrack({ uri: 'x' });
+    expect(typeof result.fail).toBe('function');
+    await expect(Promise.resolve(result)).rejects.toThrow('mpd');
+  });
+
+  it('検索に失敗しても、空の結果を返す', async () => {
+    const controller = create();
+    controller.appRadio = { search: async () => { throw new Error('offline'); } };
+    expect(await controller.search({ value: 'a' })).toEqual([]);
+  });
+});
+
 describe('設定の再起動無しの反映', () => {
   function create(appRadio: unknown) {
     const commandRouter = {

@@ -24,6 +24,16 @@ const SERVICE_PORT_RANGE = { min: 1024, max: 65535 };
 const NETWORK_DELAY_RANGE = { min: 0, max: 300 };
 
 /**
+ * 非同期の処理を実行し、結果をkewのPromiseで返す。Volumioは、呼び出したメソッドがkewのPromiseを返すことを前提にしているため、
+ * Volumioから呼ばれるメソッドは`async`にせずこれで包む。
+ */
+function toKewPromise<T>(task: () => Promise<T>): Promise<T> {
+  const defer = libQ.defer();
+  task().then((value) => defer.resolve(value), (error: any) => defer.reject(error));
+  return defer.promise;
+}
+
+/**
  * Volumio4のmusic_serviceプラグインとして登録されるコントローラ。
  * Volumioのコア(CoreCommandRouter/CorePlayQueue)から各ライフサイクルメソッドを呼び出され、
  * 実際のRadikoストリーミング処理は{@link RadioController}(内部HTTPサーバ)に委譲する。
@@ -189,54 +199,56 @@ class ControllerJpRadio {
    * どちらかが空欄や範囲外の場合と、新しいポートが使用中の場合は、何も保存せずにトースト通知する。
    * @param data 保存ボタンから渡される入力値。
    */
-  async saveNetworkSetting(data: { servicePort: string; networkDelay: string }): Promise<void> {
-    this.logger.info('IDX_I028');
-    if (this.config === null) {
-      return;
-    }
-    const newPort = this.parseIntegerInput(data.servicePort, SERVICE_PORT_RANGE);
-    const newDelay = this.parseIntegerInput(data.networkDelay, NETWORK_DELAY_RANGE);
-    if (newPort === null || newDelay === null) {
-      this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get(
-        'ERROR_INVALID_NETWORK_SETTING',
-        SERVICE_PORT_RANGE.min, SERVICE_PORT_RANGE.max, NETWORK_DELAY_RANGE.min, NETWORK_DELAY_RANGE.max,
-      ));
-      return;
-    }
-    const portChanged = this.config.get('servicePort') !== newPort;
-    const delayChanged = this.config.get('networkDelay') !== newDelay;
-    if (portChanged === false && delayChanged === false) {
-      return;
-    }
-    // ポートの競合で起動に失敗している場合は、切り替えではなく起動し直す
-    const needsStart = portChanged === true && this.appRadio !== null && this.appRadio.isListening === false;
-    if (portChanged === true && needsStart === false) {
-      try {
-        await this.appRadio?.changePort(newPort);
-      } catch (error: any) {
-        this.logger.error('IDX_E017', error);
-        this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_PORT_CHANGE_FAILED', newPort));
+  saveNetworkSetting(data: { servicePort: string; networkDelay: string }): Promise<void> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I028');
+      if (this.config === null) {
         return;
       }
-    }
+      const newPort = this.parseIntegerInput(data.servicePort, SERVICE_PORT_RANGE);
+      const newDelay = this.parseIntegerInput(data.networkDelay, NETWORK_DELAY_RANGE);
+      if (newPort === null || newDelay === null) {
+        this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get(
+          'ERROR_INVALID_NETWORK_SETTING',
+          SERVICE_PORT_RANGE.min, SERVICE_PORT_RANGE.max, NETWORK_DELAY_RANGE.min, NETWORK_DELAY_RANGE.max,
+        ));
+        return;
+      }
+      const portChanged = this.config.get('servicePort') !== newPort;
+      const delayChanged = this.config.get('networkDelay') !== newDelay;
+      if (portChanged === false && delayChanged === false) {
+        return;
+      }
+      // ポートの競合で起動に失敗している場合は、切り替えではなく起動し直す
+      const needsStart = portChanged === true && this.appRadio !== null && this.appRadio.isListening === false;
+      if (portChanged === true && needsStart === false) {
+        try {
+          await this.appRadio?.changePort(newPort);
+        } catch (error: any) {
+          this.logger.error('IDX_E017', error);
+          this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_PORT_CHANGE_FAILED', newPort));
+          return;
+        }
+      }
 
-    if (portChanged === true) {
-      this.config.set('servicePort', newPort);
-    }
-    if (delayChanged === true) {
-      this.config.set('networkDelay', newDelay);
-      setRadioDelay(newDelay);
-      this.appRadio?.updateNetworkDelay();
-    }
-    if (needsStart === true) {
-      await this.restartPlugin();
-      return;
-    }
-    if (portChanged === true && this.appRadio !== null) {
-      this.updateQueueUris();
-      await this.migrateFavourites().catch((error: any) => this.logger.error('IDX_E015', error));
-    }
-    this.pushSettingsSavedToast();
+      if (portChanged === true) {
+        this.config.set('servicePort', newPort);
+      }
+      if (delayChanged === true) {
+        this.config.set('networkDelay', newDelay);
+        setRadioDelay(newDelay);
+        this.appRadio?.updateNetworkDelay();
+      }
+      if (needsStart === true) {
+        await this.restartPlugin();
+        return;
+      }
+      if (portChanged === true && this.appRadio !== null) {
+        this.updateQueueUris();
+        await this.migrateFavourites().catch((error: any) => this.logger.error('IDX_E015', error));
+      }
+      this.pushSettingsSavedToast();
+    });
   }
 
   /**
@@ -263,22 +275,24 @@ class ControllerJpRadio {
    * ログインには時間がかかるため完了を待たず、結果はトースト通知で知らせる。
    * @param data 保存ボタンから渡される入力値。
    */
-  async saveRadikoAccount(data: { radikoUser: string; radikoPass: string }): Promise<void> {
-    this.logger.info('IDX_I029');
-    if (this.config === null) {
-      return;
-    }
-    if (this.config.get('radikoUser') === data.radikoUser && this.config.get('radikoPass') === data.radikoPass) {
-      return;
-    }
-    this.config.set('radikoUser', data.radikoUser);
-    this.config.set('radikoPass', data.radikoPass);
-    if (this.appRadio === null || this.appRadio.isListening === false) {
-      this.pushSettingsSavedToast();
-      return;
-    }
-    this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('ACCOUNT_CHECKING'));
-    void this.appRadio.updateLoginAccount(createLoginAccount(data.radikoUser, data.radikoPass));
+  saveRadikoAccount(data: { radikoUser: string; radikoPass: string }): Promise<void> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I029');
+      if (this.config === null) {
+        return;
+      }
+      if (this.config.get('radikoUser') === data.radikoUser && this.config.get('radikoPass') === data.radikoPass) {
+        return;
+      }
+      this.config.set('radikoUser', data.radikoUser);
+      this.config.set('radikoPass', data.radikoPass);
+      if (this.appRadio === null || this.appRadio.isListening === false) {
+        this.pushSettingsSavedToast();
+        return;
+      }
+      this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('ACCOUNT_CHECKING'));
+      void this.appRadio.updateLoginAccount(createLoginAccount(data.radikoUser, data.radikoPass));
+    });
   }
 
   /**
@@ -287,24 +301,26 @@ class ControllerJpRadio {
    * {@link RadioController.updateBrowseMode}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される選択値。
    */
-  async saveBrowseModeSetting(data: { browseMode1: { value: string }; browseMode2: { value: string } }): Promise<void> {
-    this.logger.info('IDX_I030');
-    if (this.config === null) {
-      return;
-    }
-    let updated = false;
-    if (this.config.get('browseMode1') !== data.browseMode1.value) {
-      updated = true;
-    }
-    if (this.config.get('browseMode2') !== data.browseMode2.value) {
-      updated = true;
-    }
-    if (updated === true) {
-      this.config.set('browseMode1', data.browseMode1.value);
-      this.config.set('browseMode2', data.browseMode2.value);
-      this.appRadio?.updateBrowseMode(data.browseMode1.value, data.browseMode2.value);
-      this.pushSettingsSavedToast();
-    }
+  saveBrowseModeSetting(data: { browseMode1: { value: string }; browseMode2: { value: string } }): Promise<void> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I030');
+      if (this.config === null) {
+        return;
+      }
+      let updated = false;
+      if (this.config.get('browseMode1') !== data.browseMode1.value) {
+        updated = true;
+      }
+      if (this.config.get('browseMode2') !== data.browseMode2.value) {
+        updated = true;
+      }
+      if (updated === true) {
+        this.config.set('browseMode1', data.browseMode1.value);
+        this.config.set('browseMode2', data.browseMode2.value);
+        this.appRadio?.updateBrowseMode(data.browseMode1.value, data.browseMode2.value);
+        this.pushSettingsSavedToast();
+      }
+    });
   }
 
   /**
@@ -312,16 +328,18 @@ class ControllerJpRadio {
    * {@link RadioController.updateTempo}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される選択値。
    */
-  async saveTempoSetting(data: { tempo: { value: string } }): Promise<void> {
-    this.logger.info('IDX_I031');
-    if (this.config === null) {
-      return;
-    }
-    if (this.config.get('tempo') !== data.tempo.value) {
-      this.config.set('tempo', data.tempo.value);
-      this.appRadio?.updateTempo(Number(data.tempo.value));
-      this.pushSettingsSavedToast();
-    }
+  saveTempoSetting(data: { tempo: { value: string } }): Promise<void> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I031');
+      if (this.config === null) {
+        return;
+      }
+      if (this.config.get('tempo') !== data.tempo.value) {
+        this.config.set('tempo', data.tempo.value);
+        this.appRadio?.updateTempo(Number(data.tempo.value));
+        this.pushSettingsSavedToast();
+      }
+    });
   }
 
   /**
@@ -329,34 +347,38 @@ class ControllerJpRadio {
    * {@link RadioController.updateAlbumartType}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される選択値。
    */
-  async saveAlbumartSetting(data: { albumartType: { value: string } }): Promise<void> {
-    this.logger.info('IDX_I032');
-    if (this.config === null) {
-      return;
-    }
-    if (this.config.get('albumartType') !== data.albumartType.value) {
-      this.config.set('albumartType', data.albumartType.value);
-      this.appRadio?.updateAlbumartType(data.albumartType.value);
-      this.pushSettingsSavedToast();
-    }
+  saveAlbumartSetting(data: { albumartType: { value: string } }): Promise<void> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I032');
+      if (this.config === null) {
+        return;
+      }
+      if (this.config.get('albumartType') !== data.albumartType.value) {
+        this.config.set('albumartType', data.albumartType.value);
+        this.appRadio?.updateAlbumartType(data.albumartType.value);
+        this.pushSettingsSavedToast();
+      }
+    });
   }
 
   /**
    * UI設定画面の「局ロゴキャッシュのクリア」ボタンから呼ばれる。ローカルにキャッシュした局ロゴ画像
    * (`assets/images/*_logo.png`)を削除し、radikoから取得し直す。
    */
-  async clearStationLogoCache(): Promise<void> {
-    this.logger.info('IDX_I021');
-    try {
-      const files: string[] = await fs.promises.readdir(ASSETS_IMAGES_DIR).catch(() => [] as string[]);
-      const logoFiles = files.filter((file: string) => file.endsWith('_logo.png'));
-      await Promise.all(logoFiles.map((file: string) => fs.promises.unlink(path.join(ASSETS_IMAGES_DIR, file))));
-      this.commandRouter.pushToastMessage('success', messageCatalog.get('APP_TITLE'), messageCatalog.get('STATION_LOGO_CLEAR'));
-      this.appRadio?.refreshStationLogos();
-    } catch (error: any) {
-      this.logger.error('IDX_E012', error);
-      this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_GENERIC'));
-    }
+  clearStationLogoCache(): Promise<void> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I021');
+      try {
+        const files: string[] = await fs.promises.readdir(ASSETS_IMAGES_DIR).catch(() => [] as string[]);
+        const logoFiles = files.filter((file: string) => file.endsWith('_logo.png'));
+        await Promise.all(logoFiles.map((file: string) => fs.promises.unlink(path.join(ASSETS_IMAGES_DIR, file))));
+        this.commandRouter.pushToastMessage('success', messageCatalog.get('APP_TITLE'), messageCatalog.get('STATION_LOGO_CLEAR'));
+        this.appRadio?.refreshStationLogos();
+      } catch (error: any) {
+        this.logger.error('IDX_E012', error);
+        this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_GENERIC'));
+      }
+    });
   }
 
   /**
@@ -364,38 +386,40 @@ class ControllerJpRadio {
    * 都度参照される設定のため、{@link RadioController.updateTimetableDisplay}で即座に反映でき、再起動は不要。
    * @param data 保存ボタンから渡される入力値。
    */
-  async saveTimetableDisplaySetting(data: {
+  saveTimetableDisplaySetting(data: {
     programPeriodFrom: string;
     programPeriodTo: string;
     timeFormat: { value: string };
   }): Promise<void> {
-    this.logger.info('IDX_I033');
-    if (this.config === null) {
-      return;
-    }
-    const newFrom = Number(data.programPeriodFrom);
-    const newTo = Number(data.programPeriodTo);
-    let updated = false;
-    if (isNaN(newFrom) === false && this.config.get('programPeriodFrom') !== newFrom) {
-      this.config.set('programPeriodFrom', newFrom);
-      updated = true;
-    }
-    if (isNaN(newTo) === false && this.config.get('programPeriodTo') !== newTo) {
-      this.config.set('programPeriodTo', newTo);
-      updated = true;
-    }
-    if (this.config.get('timeFormat') !== data.timeFormat.value) {
-      this.config.set('timeFormat', data.timeFormat.value);
-      updated = true;
-    }
-    if (updated === true) {
-      this.appRadio?.updateTimetableDisplay(
-        this.getConfigNumber('programPeriodFrom', 7),
-        this.getConfigNumber('programPeriodTo', 0),
-        this.config.get('timeFormat') || 'yyyy/MM/dd HH:mm-HH:mm',
-      );
-      this.pushSettingsSavedToast();
-    }
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I033');
+      if (this.config === null) {
+        return;
+      }
+      const newFrom = Number(data.programPeriodFrom);
+      const newTo = Number(data.programPeriodTo);
+      let updated = false;
+      if (isNaN(newFrom) === false && this.config.get('programPeriodFrom') !== newFrom) {
+        this.config.set('programPeriodFrom', newFrom);
+        updated = true;
+      }
+      if (isNaN(newTo) === false && this.config.get('programPeriodTo') !== newTo) {
+        this.config.set('programPeriodTo', newTo);
+        updated = true;
+      }
+      if (this.config.get('timeFormat') !== data.timeFormat.value) {
+        this.config.set('timeFormat', data.timeFormat.value);
+        updated = true;
+      }
+      if (updated === true) {
+        this.appRadio?.updateTimetableDisplay(
+          this.getConfigNumber('programPeriodFrom', 7),
+          this.getConfigNumber('programPeriodTo', 0),
+          this.config.get('timeFormat') || 'yyyy/MM/dd HH:mm-HH:mm',
+        );
+        this.pushSettingsSavedToast();
+      }
+    });
   }
 
   /**
@@ -403,23 +427,25 @@ class ControllerJpRadio {
    * 設定のため、{@link RadioController.updateRadikoAreaIds}で即座に反映でき、再起動は不要。
    * @param data キーがエリアID(例: 'JP13')、値がそのエリアを取得対象にするかどうかの真偽値。
    */
-  async saveRadikoAreasSetting(data: Record<string, boolean>): Promise<void> {
-    this.logger.info('IDX_I034');
-    if (this.config === null) {
-      return;
-    }
-    let updated = false;
-    for (const [areaId, value] of Object.entries(data)) {
-      const key = `radikoAreas.${areaId}`;
-      if (this.config.get(key) !== value) {
-        updated = true;
-        this.config.set(key, value);
+  saveRadikoAreasSetting(data: Record<string, boolean>): Promise<void> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I034');
+      if (this.config === null) {
+        return;
       }
-    }
-    if (updated === true) {
-      this.appRadio?.updateRadikoAreaIds(this.getRadikoAreaIds());
-      this.pushSettingsSavedToast();
-    }
+      let updated = false;
+      for (const [areaId, value] of Object.entries(data)) {
+        const key = `radikoAreas.${areaId}`;
+        if (this.config.get(key) !== value) {
+          updated = true;
+          this.config.set(key, value);
+        }
+      }
+      if (updated === true) {
+        this.appRadio?.updateRadikoAreaIds(this.getRadikoAreaIds());
+        this.pushSettingsSavedToast();
+      }
+    });
   }
 
   /**
@@ -786,26 +812,28 @@ class ControllerJpRadio {
    * 番組情報モーダルの「再生」ボタンから呼ばれる。対象トラックを再生キューの先頭に追加して即再生する。
    * @param data {@link showProgInfoModal}のボタンから渡されるトラック情報。
    */
-  playFromProgInfoModal(data: any): void {
+  playFromProgInfoModal(data: any): Promise<void> {
     this.logger.info('IDX_I007', data.uri);
     const arrayQueue = this.commandRouter.stateMachine.playQueue.arrayQueue;
     arrayQueue.unshift(data);
     this.commandRouter.stateMachine.playQueue.arrayQueue = arrayQueue;
     this.commandRouter.volumioPushQueue(arrayQueue);
     this.commandRouter.volumioPlay(0);
+    return libQ.resolve();
   }
 
   /**
    * 番組情報モーダルの「キューに追加」ボタンから呼ばれる。対象トラックを再生キューの末尾に追加する。
    * @param data {@link showProgInfoModal}のボタンから渡されるトラック情報。
    */
-  addQueueFromProgInfoModal(data: any): void {
+  addQueueFromProgInfoModal(data: any): Promise<void> {
     this.logger.info('IDX_I008', data.uri);
     const arrayQueue = this.commandRouter.stateMachine.playQueue.arrayQueue;
     arrayQueue.push(data);
     this.commandRouter.stateMachine.playQueue.arrayQueue = arrayQueue;
     this.commandRouter.stateMachine.playQueue.saveQueue();
     this.commandRouter.volumioPushQueue(arrayQueue);
+    return libQ.resolve();
   }
 
   /**
@@ -814,37 +842,39 @@ class ControllerJpRadio {
    * 放送中の番組は`?ft=&to=`付きのままmpdに渡し、番組の頭から追っかけ再生する。
    * @param track 再生キュー内のトラック情報(`uri`を含む)。
    */
-  async clearAddPlayTrack(track: any): Promise<any> {
-    this.logger.info('IDX_I009', track.uri);
+  clearAddPlayTrack(track: any): Promise<any> {
+    return toKewPromise(async () => {
+      this.logger.info('IDX_I009', track.uri);
 
-    let uri: string = this.appRadio?.toPlayUri(track.uri) ?? track.uri;
-    if (uri.includes('/radiko/play/') === true) {
-      const [liveUri, queryStr] = uri.split('?');
-      if (queryStr !== undefined && queryStr !== '') {
-        const params = new URLSearchParams(queryStr);
-        const ft = params.get('ft');
-        const to = params.get('to');
-        if (ft === null || to === null || ft.length !== 14 || to.length !== 14) {
-          this.logger.warn('IDX_W001', uri);
-          this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_INVALID_TIMEFREE_PARAMS'));
-          uri = liveUri;
-        } else {
-          const status = getProgramTimeStatus(ft, to, getCurrentRadioTime());
-          if (status === 'future') {
-            this.logger.warn('IDX_W002', uri);
-            this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('WARNING_SWITCH_LIVE_FUTURE'));
+      let uri: string = this.appRadio?.toPlayUri(track.uri) ?? track.uri;
+      if (uri.includes('/radiko/play/') === true) {
+        const [liveUri, queryStr] = uri.split('?');
+        if (queryStr !== undefined && queryStr !== '') {
+          const params = new URLSearchParams(queryStr);
+          const ft = params.get('ft');
+          const to = params.get('to');
+          if (ft === null || to === null || ft.length !== 14 || to.length !== 14) {
+            this.logger.warn('IDX_W001', uri);
+            this.commandRouter.pushToastMessage('error', messageCatalog.get('APP_TITLE'), messageCatalog.get('ERROR_INVALID_TIMEFREE_PARAMS'));
             uri = liveUri;
+          } else {
+            const status = getProgramTimeStatus(ft, to, getCurrentRadioTime());
+            if (status === 'future') {
+              this.logger.warn('IDX_W002', uri);
+              this.commandRouter.pushToastMessage('info', messageCatalog.get('APP_TITLE'), messageCatalog.get('WARNING_SWITCH_LIVE_FUTURE'));
+              uri = liveUri;
+            }
           }
         }
       }
-    }
 
-    const safeUri = uri.replace(/"/g, '\\"');
-    await this.mpdPlugin.sendMpdCommand('stop', []);
-    await this.mpdPlugin.sendMpdCommand('clear', []);
-    await this.mpdPlugin.sendMpdCommand(`add "${safeUri}"`, []);
-    this.commandRouter.stateMachine.setConsumeUpdateService('mpd');
-    return this.mpdPlugin.sendMpdCommand('play', []);
+      const safeUri = uri.replace(/"/g, '\\"');
+      await this.mpdPlugin.sendMpdCommand('stop', []);
+      await this.mpdPlugin.sendMpdCommand('clear', []);
+      await this.mpdPlugin.sendMpdCommand(`add "${safeUri}"`, []);
+      this.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+      return this.mpdPlugin.sendMpdCommand('play', []);
+    });
   }
 
   /**
@@ -1052,8 +1082,9 @@ class ControllerJpRadio {
       .then(() => appRadio.search(keyword))
       .then((result: any) => defer.resolve(result))
       .fail((error: any) => {
+        // 失敗を返すと他の音楽サービスの検索結果まで表示されなくなるため、空の結果を返す
         this.logger.error('IDX_E013', error);
-        defer.reject(error);
+        defer.resolve([]);
       });
 
     return defer.promise;
@@ -1150,14 +1181,14 @@ class ControllerJpRadio {
    * プレイリストへ直接書き込む({@link RadioController.radioFavouriteStations}が読み出す先と同じ)。
    * @param data {@link showProgInfoModal}のボタンから渡される番組情報。
    */
-  addFavouriteFromProgInfoModal(data: ProgInfoData): void {
+  addFavouriteFromProgInfoModal(data: ProgInfoData): Promise<any> {
     this.logger.info('IDX_I018', data.uri);
     this.commandRouter.pushToastMessage(
       'success',
       messageCatalog.get('APP_TITLE'),
       messageCatalog.get('FAVOURITE_ADDED', data.title)
     );
-    this.commandRouter.playListManager.commonAddToPlaylist(
+    return this.commandRouter.playListManager.commonAddToPlaylist(
       this.commandRouter.playListManager.favouritesPlaylistFolder,
       'radio-favourites',
       'webradio',

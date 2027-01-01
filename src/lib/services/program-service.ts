@@ -18,8 +18,8 @@ import type { LoggerEx } from '@/utils/logger';
 const SEARCH_ROW_LIMIT = 50;
 /** 聴けない番組を除いた結果が足りない時に、続きを取得する回数の上限。 */
 const SEARCH_MAX_PAGES = 3;
-/** 番組検索の制限時間(ミリ秒)。Volumioの検索画面を長く待たせないよう、通常の通信より短くする。 */
-const SEARCH_TIMEOUT_MS = 5000;
+/** 番組検索にかける時間の上限(ミリ秒、全ページの合計)。Volumioは5秒で検索を打ち切るため、それより短くする。 */
+const SEARCH_TIMEOUT_MS = 4000;
 
 /**
  * 番組表データを管理するModel層。取得したXMLをパースし、メモリ上に保存・検索する。
@@ -295,11 +295,12 @@ export default class ProgramService {
       return [];
     }
     const found: RadikoSearchProgram[] = [];
+    const deadline = performance.now() + SEARCH_TIMEOUT_MS;
     try {
       for (let page = 0; page < SEARCH_MAX_PAGES && found.length < SEARCH_ROW_LIMIT; page++) {
         const params = new URLSearchParams({ key: keyword, filter: period, row_limit: String(SEARCH_ROW_LIMIT), page_idx: String(page) });
         stationIds.forEach((stationId) => params.append('station_id', stationId));
-        const response = await httpClient.get(`${PROG_SEARCH_URL}?${params}`, { responseType: 'json', timeoutMs: SEARCH_TIMEOUT_MS });
+        const response = await httpClient.get(`${PROG_SEARCH_URL}?${params}`, { responseType: 'json', timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())) });
         const rows = (response.body as RadikoSearchResponse).data ?? [];
         found.push(...rows.filter((row) => period === 'future' || row.ts_in_ng !== 2 || row.ts_out_ng !== 2));
         if (rows.length < SEARCH_ROW_LIMIT) {

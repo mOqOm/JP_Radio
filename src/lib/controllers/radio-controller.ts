@@ -1169,6 +1169,8 @@ export default class RadioController {
       this.server.close();
       this.drainingServers.forEach((server) => server.close());
       this.drainingServers.clear();
+      // サーバーを閉じても再生中の接続は残るため、切断してffmpegも終了させる
+      this.activeStreams.forEach((res) => res.destroy());
       this.server = null;
 
       // 進行中の#init()は、参照が破棄されたことで停止を検知する

@@ -54,6 +54,9 @@ Japanese radio relay server for Volumio4
 + 2027/01/01 Added "Continue Listening". Playback positions of up to 20 recent programs are remembered, even after a restart
 + 2027/01/01 The Time-Free favourites now also show the latest episode of each favourite program
 + 2027/01/01 Changing the service port or radiko account and clearing the station logo cache now take effect without a restart. Port and account changes do not interrupt playback, and the login result is shown after changing the account
++ 2027/01/01 Fixed the connection being left open when the plugin was disabled during playback
++ 2027/01/01 Fixed stations sometimes missing from the Volumio search results when radiko responded slowly
++ 2027/01/01 Fixed Volumio not being notified when uninstallation had finished
 
 ### version 4.1.0(2026/07/25)
 + 2026/07/25 Grouped the Time-Free timetable by date, with prev-week/prev-day/next-day/next-week navigation and on-air status icons (★on air/⬜︎not yet aired/▷playable)
